@@ -1,8 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { registerMemoryInjection } from './inject.ts'
-import type { LlmRoute } from './llm.ts'
-import { updateMemory } from './run.ts'
-import { createDistillTool } from './tool.ts'
+import { registerMemoryInjection } from './memory/inject.ts'
+import type { LlmRoute } from './memory/llm.ts'
+import { updateMemory } from './memory/run.ts'
+import { createDistillTool } from './memory/tool.ts'
+import { registerRolloutArchiveSync } from './session/archiveRollouts.ts'
+import { registerSessionListTool } from './session/listSessions.ts'
+import { registerSessionTranscriptReadTool } from './session/readSession.ts'
+import { registerRolloutWriter } from './session/rolloutWriter.ts'
+import { registerSessionSendTool } from './session/sendSession.ts'
 
 export const name = 'dsh-memory'
 export const inject = ['tools', 'llm', 'sessionQuery', 'workspaceRegistry']
@@ -73,18 +78,26 @@ export function apply(ctx: Context, config?: unknown): void {
   }
 
   ctx.effect(() => {
-    const disposeInjection = registerMemoryInjection(ctx, logger, sweep)
-    const disposeTool = ctx.tools.register(
-      createDistillTool(ctx, {
-        llm: ctx.llm,
-        sessionQuery: ctx.sessionQuery,
-        archivedSessionIds,
-        route,
-      }),
-    )
+    const disposers: (() => void)[] = [
+      registerSessionTranscriptReadTool(ctx),
+      registerSessionListTool(ctx),
+      registerSessionSendTool(ctx),
+      registerRolloutWriter(ctx, { logger: ctx.logger('dsh-session-tools-rollout') }),
+      registerRolloutArchiveSync(ctx, ctx.logger('dsh-session-tools-archive')),
+      registerMemoryInjection(ctx, logger, sweep),
+      ctx.tools.register(
+        createDistillTool(ctx, {
+          llm: ctx.llm,
+          sessionQuery: ctx.sessionQuery,
+          archivedSessionIds,
+          route,
+        }),
+      ),
+    ]
     return () => {
-      disposeTool()
-      disposeInjection()
+      for (let i = disposers.length - 1; i >= 0; i--) {
+        disposers[i]()
+      }
     }
   }, 'dsh-memory')
 }

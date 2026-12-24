@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { backfillRollouts } from '../src/host/backfill.ts';
+import { backfillRollouts } from '../src/session/backfill.ts';
 
 function archivedIdsFrom(file) {
   const registry = JSON.parse(readFileSync(file, 'utf8'));

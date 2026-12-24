@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { registerSessionTranscriptReadTool } from '../src/host/readSession.ts';
+import { registerSessionTranscriptReadTool } from '../src/session/readSession.ts';
 
 const ev = (seq, type, data, extra = {}) => ({ seq, time: 1000 + seq, type, data, ...extra });
 const user = (seq, text, kind = 'user') =>

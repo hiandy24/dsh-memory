@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { apply } from '../src/index.ts'
-import { registerMemoryInjection } from '../src/inject.ts'
-import { readEvidence } from '../src/rollout.ts'
-import { updateMemory } from '../src/run.ts'
-import { readState, readSummary, storeFor } from '../src/store.ts'
+import { registerMemoryInjection } from '../src/memory/inject.ts'
+import { readEvidence } from '../src/memory/rollout.ts'
+import { updateMemory } from '../src/memory/run.ts'
+import { readState, readSummary, storeFor } from '../src/memory/store.ts'
 
 const logger = { info() {}, warn() {}, debug() {}, error() {} }
 const route = { provider: 'test-provider', model: 'test-model' }

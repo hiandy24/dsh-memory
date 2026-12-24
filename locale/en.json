@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-memory",
+    "description": "Session tools (list, read/search transcripts, steer messages) with automatic rollout Markdown maintenance and archive sync, plus per-project memory: merges changed session rollouts into one short summary, injects it into new conversations, and adds the memory_distill tool."
+  }
+}

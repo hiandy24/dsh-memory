@@ -1,4 +1,4 @@
-# dsh-plugins 设计文档：dsh-session-tools + dsh-memory
+# dsh-plugins 设计文档：dsh-memory（单包合并）
 
 > 运行环境：DSH `0.3.0-rc.4`、Node v24、npm 11。
 > 版本对齐：`@deepseek-ai/*` devDependencies 用 `0.3.0-rc.4`，
@@ -7,27 +7,27 @@
 
 ## 1. 目标
 
-两个 host-only DSH 插件：
+一个 host-only DSH 插件包 `dsh-memory`（v1.0.0，仓库根即包目录），内部两个部分共用一个入口：
 
-1. **dsh-session-tools v0.6.0**：模型工具 `session_list` / `session_transcript_read` /
+1. **会话工具部分**（原 dsh-session-tools 0.6.0）：模型工具 `session_list` / `session_transcript_read` /
    `session_send` + 每回合自动维护可读 Markdown rollout + 归档同步 + 历史回填 CLI。
-2. **dsh-memory v0.4.0**：消费 rollout 合并成 ≤8 KB 项目摘要，新会话首步注入；
+2. **记忆部分**（原 dsh-memory 0.4.0）：消费本包写出的 rollout 合并成 ≤8 KB 项目摘要，新会话首步注入；
    单工具 `memory_distill`。
 
-依赖单向：memory 只依赖 session-tools 写出的 rollout Markdown（文件契约，无代码 import）。
-先建 session-tools，再建 memory。两插件的详细行为（常量、错误文案、渲染格式、提示词全文）
-以各自源码与测试为准，本文件只记录总纲与对齐决策，不重复全文。
+合并方式是打包/入口合并，不是行为重写：四个工具与全部模块行为、常量、错误文案保持不变；
+记忆部分仍只通过 rollout Markdown 文件契约消费会话工具部分的产出。
+详细行为以源码与测试为准，本文件只记录总纲与对齐决策，不重复全文。
 
 ## 2. 架构
 
 ```text
 session/event: turn/end (已提交)
-  └─ dsh-session-tools
+  └─ dsh-memory（会话部分）
        rolloutWriter ──► <cwd>/.dsh/rollouts/<创建时间>-<id>.md
        archiveRollouts ◄ workspace v2 归档名单 ► .dsh/rollouts-archived/（只移不删）
        工具 session_list / session_transcript_read / session_send（读原始 log 投影）
 
-rollout Markdown ──文件契约──► dsh-memory
+rollout Markdown ──文件契约──► dsh-memory（记忆部分，同包）
        run: 首步后台 sweep（≤2 会话/次）─► llm 合并 ─► 脱敏 ─► 原子发布
        inject: 新会话注入 <project-memory> 快照；surface 遮挡后只重注入冻结文本
        工具 memory_distill(note)
@@ -45,31 +45,32 @@ detached、不 await，注入读磁盘旧摘要）；无时间窗筛选（未归
 不实现 `@deepseek-ai/dsh-experimental-session-search`、retention/rewind/timeline、
 数据库、Git 版本管理、跨会话全文检索、防循环限流、Codex 记忆读写。
 
-## 4. 工程骨架（每插件独立目录、独立 npm install、独立 npm run check）
+## 4. 工程骨架（单包：根目录即包目录，一次 npm install、一次 npm run check）
 
 ```text
-dsh-plugins/
+dsh-plugins/             （包 dsh-memory 本身）
 ├── DESIGN.md            （本文）
-├── README.md
-├── dsh-session-tools/   src/index.ts + src/host/{listSessions,readSession,sendSession,
-│                        saveRollout,rolloutWriter,backfill,archiveRollouts}.ts
-│                        scripts/backfill-rollouts.mjs, test/*.test.mjs, locale/, build.mjs
-└── dsh-memory/          src/{index,inject,llm,prompt,rollout,run,security,store,tool}.ts
-                         test/minimal.test.mjs, locale/, icon.svg, build.mjs
+├── README.md / REQUIREMENTS.md（记忆部分非目标）/ LICENSE
+├── src/index.ts         （合并入口：resolveRoute + 单 effect 注册 4 工具与维护器）
+├── src/session/         {listSessions,readSession,sendSession,saveRollout,
+│                        rolloutWriter,backfill,archiveRollouts}.ts
+├── src/memory/          {inject,llm,prompt,rollout,run,security,store,tool}.ts
+├── scripts/backfill-rollouts.mjs, test/*.test.mjs（8 文件/100 测试）
+└── locale/, icon.svg, build.mjs, tsconfig*.json, cordis.patch.yml（单行 insert dsh-memory）
 ```
 
 共同约定：`type: module`；build = esbuild（bundle、external 全部 npm 包、
 ESM、node22 target、sourcemap、非 watch 时 minify）+ tsc 声明（`lib/types/`）；
 `npm run check` = typecheck + node --test + build，必须全绿；源码全 erasable TS
 （无 enum/namespace/参数属性），测试/CLI 直接 import `.ts` 靠 Node 原生 type-stripping；
-内部 import 带 `.ts` 扩展名；对 `@deepseek-ai/*` 只用 type import（session-tools 唯一
+内部 import 带 `.ts` 扩展名；对 `@deepseek-ai/*` 只用 type import（会话部分唯一
 运行时值导入是 `@deepseek-ai/dsh-llm` 的 `createUserMessage`，peerDependency）。
 
 ## 5. 安装与激活
 
-每插件 `npm run check` 全绿后，用 `plugin_manager install_bundle` 安装本地目录
+`npm run check` 全绿后，用 `plugin_manager install_bundle` 安装本目录
 （等价 `dsh plugin --profile web add <abs path>`），profile 出现
-`"dsh-session-tools": "link:…"`、`"dsh-memory": "link:…"` 及对应 bundles。
+`"dsh-memory": "link:…"` 及对应 bundle（一行 `id: dsh-memory`）。
 重启或 HMR 重载后生效；重启前征得用户同意。
 
 ## 6. 验收

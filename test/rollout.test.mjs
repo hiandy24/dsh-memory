@@ -8,7 +8,7 @@ import {
   renderSessionFromEvents,
   rolloutFileName,
   writeRollout,
-} from '../src/host/saveRollout.ts';
+} from '../src/session/saveRollout.ts';
 
 const ev = (seq, type, data, extra = {}) => ({ seq, time: 1000 + seq, type, data, ...extra });
 const APP = { surfaceOp: 'append' };

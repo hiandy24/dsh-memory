@@ -8,7 +8,7 @@ import {
   ARCHIVED_ROLLOUT_DIR,
   reconcileRolloutArchives,
   registerRolloutArchiveSync,
-} from '../src/host/archiveRollouts.ts';
+} from '../src/session/archiveRollouts.ts';
 
 const marker = (id, cwd) =>
   `<!-- session: ${id} · cwd: ${cwd} · tool calls: 0 · exported by dsh-session-tools -->`;

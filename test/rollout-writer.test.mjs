@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { registerRolloutWriter } from '../src/host/rolloutWriter.ts';
+import { registerRolloutWriter } from '../src/session/rolloutWriter.ts';
 
 const ev = (seq, type, data, extra = {}) => ({ seq, time: 1000 + seq, type, data, ...extra });
 const APP = { surfaceOp: 'append' };

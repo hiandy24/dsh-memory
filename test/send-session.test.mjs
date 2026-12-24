@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { registerSessionSendTool } from '../src/host/sendSession.ts';
+import { registerSessionSendTool } from '../src/session/sendSession.ts';
 
 const record = (id, extra = {}) => ({
   header: {

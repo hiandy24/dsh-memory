@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { registerSessionListTool } from '../src/host/listSessions.ts';
-import { registerSessionTranscriptReadTool } from '../src/host/readSession.ts';
+import { registerSessionListTool } from '../src/session/listSessions.ts';
+import { registerSessionTranscriptReadTool } from '../src/session/readSession.ts';
 
 const ev = (seq, type, data, extra = {}) => ({ seq, time: 1000 + seq, type, data, ...extra });
 const user = (seq, text, kind = 'user') =>
@@ -362,10 +362,10 @@ test('invalid mode is rejected', async () => {
   );
 });
 
-test('index apply registers the three tools and dispose cleans up', async () => {
+test('index apply registers the four tools and dispose cleans up', async () => {
   const index = await import('../src/index.ts');
-  assert.equal(index.name, 'dsh-session-tools');
-  assert.deepEqual(index.inject, ['tools', 'sessionQuery']);
+  assert.equal(index.name, 'dsh-memory');
+  assert.deepEqual(index.inject, ['tools', 'llm', 'sessionQuery', 'workspaceRegistry']);
   const { ctx, tools } = makeContext({ records: [] });
   let cleanup;
   ctx.effect = (fn) => {
@@ -376,7 +376,7 @@ test('index apply registers the three tools and dispose cleans up', async () => 
   ctx.on = () => () => ons.push('disposed');
   ctx.sessionQuery.listSessions = async () => [];
   index.apply(ctx);
-  assert.deepEqual([...tools.keys()].sort(), ['session_list', 'session_send', 'session_transcript_read']);
+  assert.deepEqual([...tools.keys()].sort(), ['memory_distill', 'session_list', 'session_send', 'session_transcript_read']);
   cleanup();
   assert.equal(tools.size, 0);
   assert.ok(ons.length >= 2);

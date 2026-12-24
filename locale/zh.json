@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-memory",
+    "description": "会话工具（列表、读取/检索转写、steering 投递）加自动 rollout Markdown 维护与归档同步，并含按项目记忆：把变化的会话 rollout 合并成一份简短摘要、注入新对话，并提供 memory_distill 工具。"
+  }
+}
