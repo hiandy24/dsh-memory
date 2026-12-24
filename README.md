@@ -1,7 +1,9 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.0.0），合并了两部分能力，行为与合并前的
-`dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致：
+一个 DSH host-only 插件包（v1.1.0），合并了两部分能力，行为与合并前的
+`dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致；安装本包同时会把随附的
+charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
+`preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）：
 
 **会话工具与 rollout 维护**
 - `session_list` — 列出逻辑会话（live + persisted），新在前，可选标题。
