@@ -4,7 +4,6 @@
   "description": "Minimal per-project memory: merge changed session rollouts into one short summary and inject it into new conversations.",
   "type": "module",
   "license": "MIT",
-  "private": true,
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
   "exports": {
@@ -22,6 +21,7 @@
   ],
   "scripts": {
     "build": "node build.mjs",
+    "prepare": "node build.mjs",
     "dev": "node build.mjs --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "npm run typecheck && npm run test && npm run build",

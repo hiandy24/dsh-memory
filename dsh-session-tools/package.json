@@ -4,7 +4,6 @@
   "description": "Host-only read-only DSH session tools: list sessions, read or keyword-search transcripts, and inspect turn-level outlines.",
   "type": "module",
   "license": "MIT",
-  "private": true,
   "main": "lib/index.js",
   "types": "lib/types/index.d.ts",
   "exports": {
@@ -20,6 +19,7 @@
   ],
   "scripts": {
     "build": "node build.mjs",
+    "prepare": "node build.mjs",
     "dev": "node build.mjs --watch",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "npm run typecheck && npm run test && npm run build",
