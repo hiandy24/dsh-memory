@@ -1,0 +1,135 @@
+import { execFileSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+
+export const SUMMARY_MAX_BYTES = 8 * 1024
+export const SUMMARY_TARGET_BYTES = 7 * 1024
+export const STATE_VERSION = 1
+
+export function memoryBytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8')
+}
+
+export interface MemoryStore {
+  readonly key: string
+  readonly root: string
+  readonly summaryPath: string
+  readonly statePath: string
+}
+
+export interface MemoryState {
+  version: number
+  sessions: Record<string, { hash: string; at: number }>
+}
+
+export function dshHome(): string {
+  const raw = process.env.DSH_HOME?.trim()
+  return raw ? resolve(raw) : join(homedir(), '.dsh')
+}
+
+function shortHash(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16)
+}
+
+function normalizeOrigin(raw: string): string | undefined {
+  const text = raw.trim()
+  if (text === '') return undefined
+  let host: string
+  let path: string
+  const scp = /^[^@\s]+@([^:\s]+):(.+)$/.exec(text)
+  if (scp) {
+    host = scp[1] as string
+    path = scp[2] as string
+  } else {
+    const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`
+    let parsed: URL
+    try {
+      parsed = new URL(candidate)
+    } catch {
+      return undefined
+    }
+    host = parsed.host
+    path = parsed.pathname
+  }
+  const normalizedPath = path.normalize('NFC').replace(/^\/+/, '').replace(/\.git$/, '').replace(/\/+$/, '')
+  if (host === '' || normalizedPath === '') return undefined
+  return `${host.toLowerCase()}/${normalizedPath}`
+}
+
+function originOf(cwd: string): string | undefined {
+  try {
+    const raw = execFileSync('git', ['-C', cwd, 'remote', 'get-url', 'origin'], {
+      encoding: 'utf8',
+      timeout: 3_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+    return normalizeOrigin(raw)
+  } catch {
+    return undefined
+  }
+}
+
+export function projectKey(cwd: string): string {
+  const base = resolve(cwd)
+  return shortHash(originOf(base) ?? base)
+}
+
+export function storeFor(cwd: string): MemoryStore {
+  const key = projectKey(cwd)
+  const root = join(dshHome(), 'memory', key)
+  return {
+    key,
+    root,
+    summaryPath: join(root, 'memory_summary.md'),
+    statePath: join(root, 'state.json'),
+  }
+}
+
+export async function readSummary(store: MemoryStore): Promise<string> {
+  try {
+    return await readFile(store.summaryPath, 'utf8')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return ''
+    throw err
+  }
+}
+
+export async function readState(store: MemoryStore): Promise<MemoryState> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(store.statePath, 'utf8'))
+    const record = parsed as { version?: unknown; sessions?: unknown } | null
+    if (record?.version !== STATE_VERSION || typeof record.sessions !== 'object' || record.sessions === null) {
+      return { version: STATE_VERSION, sessions: {} }
+    }
+    return { version: STATE_VERSION, sessions: record.sessions as MemoryState['sessions'] }
+  } catch {
+    return { version: STATE_VERSION, sessions: {} }
+  }
+}
+
+async function writeAtomic(path: string, content: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  const temporary = `${path}.${randomUUID()}.tmp`
+  const handle = await open(temporary, 'wx', 0o600)
+  try {
+    await handle.writeFile(content, 'utf8')
+  } finally {
+    await handle.close()
+  }
+  try {
+    await rename(temporary, path)
+  } catch (err) {
+    await rm(temporary, { force: true })
+    throw err
+  }
+}
+
+export async function writeSummary(store: MemoryStore, text: string): Promise<void> {
+  await writeAtomic(store.summaryPath, text)
+}
+
+export async function writeState(store: MemoryStore, state: MemoryState): Promise<void> {
+  await writeAtomic(store.statePath, JSON.stringify(state, null, 2) + '\n')
+}

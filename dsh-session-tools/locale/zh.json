@@ -1,0 +1,2 @@
+{ "meta": { "title": "会话工具",
+  "description": "只读 Host 工具：列出 DSH 会话，读取或检索会话转写，并查看带状态与 seq 锚点的 turn 大纲。" } }

@@ -1,0 +1,637 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, realpath, rm, utimes, writeFile, chmod } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { after, test } from 'node:test'
+import { apply } from '../src/index.ts'
+import { registerMemoryInjection } from '../src/inject.ts'
+import { readEvidence } from '../src/rollout.ts'
+import { updateMemory } from '../src/run.ts'
+import { readState, readSummary, storeFor } from '../src/store.ts'
+
+const logger = { info() {}, warn() {}, debug() {}, error() {} }
+const route = { provider: 'test-provider', model: 'test-model' }
+const createdAt = Date.UTC(2026, 0, 2, 3, 4, 5)
+const stamp = '20260102T030405Z'
+const roots = []
+const savedHome = process.env.DSH_HOME
+
+after(async () => {
+  if (savedHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = savedHome
+  const tmpReal = await realpath(tmpdir())
+  for (const root of [...roots].reverse()) {
+    assert.equal(await realpath(dirname(root)), tmpReal)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+async function temp(prefix) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), prefix)))
+  roots.push(dir)
+  return dir
+}
+
+async function useHome() {
+  const home = await temp('dsh-memory-home-')
+  process.env.DSH_HOME = home
+  return home
+}
+
+async function project() {
+  return temp('dsh-memory-project-')
+}
+
+function stampOf(at) {
+  return new Date(at).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
+}
+
+async function putRollout(cwd, id, body, at = createdAt) {
+  const dir = join(cwd, '.dsh', 'rollouts')
+  await mkdir(dir, { recursive: true })
+  const file = join(dir, `${stampOf(at)}-${id}.md`)
+  const content = `# Session\n\n<!-- session: ${id} · cwd: ${cwd} · tool calls: 1 · exported by dsh-session-tools -->\n\n${body}\n`
+  await writeFile(file, content, 'utf8')
+  return file
+}
+
+async function* textStream(content, finishReason = { kind: 'stop' }) {
+  yield { type: 'block-start', index: 0, blockType: 'text' }
+  yield { type: 'text-delta', index: 0, text: content }
+  yield { type: 'finish', reason: finishReason }
+}
+
+function fakeContext(sessions, { reply = '# Project Memory Summary\n\n## User Profile\n- fact\n', failFirst = 0, finishReason } = {}) {
+  const tools = []
+  const calls = []
+  const handlers = new Map()
+  let failures = failFirst
+  const ctx = {
+    logger: () => logger,
+    tools: {
+      register(def) {
+        tools.push(def)
+        return () => {}
+      },
+    },
+    on(name, handler) {
+      handlers.set(name, handler)
+      return () => {}
+    },
+    effect(body) {
+      body()
+    },
+    get(name) {
+      return name === 'workspaceRegistry' ? { archivedSessionIds: [] } : undefined
+    },
+    llm: {
+      async *stream(options) {
+        calls.push(options)
+        if (failures > 0) {
+          failures--
+          throw new Error('provider boom')
+        }
+        yield* textStream(typeof reply === 'function' ? reply(options) : reply, finishReason)
+      },
+    },
+    sessionQuery: {
+      async listSessions() {
+        return sessions.map((s) => ({ header: s, live: true, persisted: true }))
+      },
+    },
+  }
+  return { ctx, tools, calls, handlers }
+}
+
+function session(id, cwd, extra = {}) {
+  return { id, cwd, createdAt, isSeeded: false, ...extra }
+}
+
+async function waitFor(check) {
+  for (let i = 0; i < 40; i++) {
+    if (check()) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('condition not met')
+}
+
+function runInput(ctx, cwd, extra = {}) {
+  return {
+    llm: ctx.llm,
+    sessionQuery: ctx.sessionQuery,
+    archivedSessionIds: [],
+    cwd,
+    route,
+    signal: new AbortController().signal,
+    logger,
+    ...extra,
+  }
+}
+
+const userTextOf = (call) => call.messages[0].content[0].text
+
+test('project key is stable for a directory and names its store', async () => {
+  await useHome()
+  const cwd = await project()
+  const store = storeFor(cwd)
+  assert.match(store.key, /^[0-9a-f]{16}$/)
+  assert.equal(storeFor(cwd).root, store.root)
+  assert.ok(store.root.endsWith(join('memory', store.key)))
+  assert.equal(store.summaryPath, join(store.root, 'memory_summary.md'))
+  assert.equal(store.statePath, join(store.root, 'state.json'))
+})
+
+test('evidence keeps user messages and the last conclusion, not narration', async () => {
+  const cwd = await project()
+  const body = [
+    '> first ask',
+    '<details><summary>3 previous messages</summary>',
+    'private tool output',
+    '</details>',
+    'assistant middle narration',
+    '',
+    '> final correction',
+    '',
+    'assistant conclusion here',
+  ].join('\n')
+  await putRollout(cwd, 'session-a', body)
+  const candidate = { sessionId: 'session-a', cwd, createdAt }
+  const evidence = await readEvidence(candidate)
+  assert.equal(
+    evidence.text,
+    '## User messages\nfirst ask\nfinal correction\n\n## Last assistant conclusion\nassistant conclusion here',
+  )
+  assert.ok(!evidence.text.includes('private tool output'))
+  assert.ok(!evidence.text.includes('assistant middle narration'))
+  const again = await readEvidence(candidate)
+  assert.equal(again.hash, evidence.hash)
+  assert.ok(evidence.mtimeMs > 0)
+  assert.equal(await readEvidence({ sessionId: 'session-b', cwd, createdAt }), undefined)
+})
+
+test('evidence caps the user tail and the conclusion, and rejects header mismatches', async () => {
+  const cwd = await project()
+  const userLines = Array.from({ length: 900 }, (_, i) => `> message ${i} ${'x'.repeat(20)}`)
+  const body = `${userLines.join('\n')}\n\n${'y'.repeat(5000)}`
+  const file = await putRollout(cwd, 'session-a', body)
+  const evidence = await readEvidence({ sessionId: 'session-a', cwd, createdAt })
+  assert.ok(evidence.text.length <= 12000 + 2000 + 100, `evidence too long: ${evidence.text.length}`)
+  assert.ok(evidence.text.includes('message 0'))
+  assert.ok(evidence.text.includes('message 899'))
+  assert.ok(evidence.text.endsWith('y'.repeat(2000)))
+
+  const raw = await readFile(file, 'utf8')
+  await writeFile(file, raw.replace('<!-- session: session-a ·', '<!-- session: other ·'), 'utf8')
+  await assert.rejects(readEvidence({ sessionId: 'session-a', cwd, createdAt }), /header mismatch/)
+})
+
+test('unchanged rollouts make no model call and change nothing', async () => {
+  await useHome()
+  const cwd = await project()
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)])
+  const first = await updateMemory(runInput(ctx, cwd))
+  assert.equal(first.changed, 1)
+  assert.equal(calls.length, 1)
+  const second = await updateMemory(runInput(ctx, cwd))
+  assert.equal(second.noChange, true)
+  assert.equal(calls.length, 1)
+})
+
+test('a changed rollout is merged, published, and not re-sent', async () => {
+  await useHome()
+  const cwd = await project()
+  const sessions = []
+  for (const [id, offset] of [['session-a', 0], ['session-b', 1000], ['session-c', 2000]]) {
+    const file = await putRollout(cwd, id, `> ask ${id}\n\nconclusion ${id}`)
+    await utimes(file, new Date(createdAt + offset), new Date(createdAt + offset))
+    sessions.push(session(id, cwd))
+  }
+  const { ctx, calls } = fakeContext(sessions)
+  const store = storeFor(cwd)
+  const first = await updateMemory(runInput(ctx, cwd))
+  assert.equal(first.changed, 2)
+  assert.equal(calls.length, 1)
+  assert.ok((await readSummary(store)).includes('# Project Memory Summary'))
+  assert.equal(Object.keys((await readState(store)).sessions).length, 2)
+  const second = await updateMemory(runInput(ctx, cwd))
+  assert.equal(second.changed, 1)
+  assert.equal(calls.length, 2)
+})
+
+test('a failed model call is retried once, then keeps the old summary', async () => {
+  await useHome()
+  const cwd = await project()
+  const sessions = [session('session-a', cwd)]
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const store = storeFor(cwd)
+
+  const recovering = fakeContext(sessions, { failFirst: 1 })
+  await updateMemory(runInput(recovering.ctx, cwd))
+  assert.equal(recovering.calls.length, 2)
+  assert.ok((await readSummary(store)).includes('fact'))
+  const oldHash = (await readState(store)).sessions['session-a'].hash
+
+  await putRollout(cwd, 'session-a', '> changed ask\n\nchanged conclusion')
+  const failing = fakeContext(sessions, { failFirst: 99 })
+  await assert.rejects(updateMemory(runInput(failing.ctx, cwd)), /provider boom/)
+  assert.equal(failing.calls.length, 2)
+  assert.equal((await readState(store)).sessions['session-a'].hash, oldHash)
+})
+
+test('NO_CHANGES keeps the summary and still advances state', async () => {
+  await useHome()
+  const cwd = await project()
+  const store = storeFor(cwd)
+  await mkdir(store.root, { recursive: true })
+  const old = '# Project Memory Summary\n\nold content\n'
+  await writeFile(store.summaryPath, old, 'utf8')
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply: 'NO_CHANGES' })
+  const result = await updateMemory(runInput(ctx, cwd))
+  assert.equal(result.noChange, true)
+  assert.equal(calls.length, 1)
+  assert.equal(await readFile(store.summaryPath, 'utf8'), old)
+  assert.equal(Object.keys((await readState(store)).sessions).length, 1)
+})
+
+test('an oversized reply is retried shorter instead of trimmed', async () => {
+  await useHome()
+  const cwd = await project()
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const short = '# Project Memory Summary\n\n## General Tips\n- short\n'
+  const reply = (options) => (userTextOf(options).includes('rejected') ? short : 'x'.repeat(9000))
+  const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply })
+  const result = await updateMemory(runInput(ctx, cwd))
+  assert.equal(calls.length, 2)
+  assert.match(userTextOf(calls[0]), /Current summary: \(empty\); aim for 7168 bytes, hard limit 8192 bytes/)
+  assert.match(userTextOf(calls[1]), /previous reply was rejected/)
+  assert.match(userTextOf(calls[1]), /at most 7168 UTF-8 bytes/)
+  assert.ok(result.summaryBytes <= 8192)
+  assert.equal(await readFile(storeFor(cwd).summaryPath, 'utf8'), short)
+  assert.equal(Object.keys((await readState(storeFor(cwd))).sessions).length, 1)
+})
+
+test('an oversized reply that stays too long keeps the old summary', async () => {
+  await useHome()
+  const cwd = await project()
+  const store = storeFor(cwd)
+  await mkdir(store.root, { recursive: true })
+  const old = '# Project Memory Summary\n\nold\n'
+  await writeFile(store.summaryPath, old, 'utf8')
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply: 'x'.repeat(9000) })
+  await assert.rejects(updateMemory(runInput(ctx, cwd)), /over the \d+ byte limit/)
+  assert.equal(calls.length, 2)
+  assert.equal(await readFile(store.summaryPath, 'utf8'), old)
+  assert.deepEqual((await readState(store)).sessions, {})
+})
+
+test('a non-stop finish reason keeps the old summary', async () => {
+  await useHome()
+  const cwd = await project()
+  const store = storeFor(cwd)
+  await mkdir(store.root, { recursive: true })
+  const old = '# Project Memory Summary\n\nold\n'
+  await writeFile(store.summaryPath, old, 'utf8')
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)], {
+    finishReason: { kind: 'error', failure: { message: 'boom', code: 'x' } },
+  })
+  let caught
+  try {
+    await updateMemory(runInput(ctx, cwd))
+  } catch (err) {
+    caught = err
+  }
+  assert.ok(caught, 'expected rejection')
+  assert.match(caught.message, /distillation model call failed: boom/)
+  assert.equal(caught.code, 'x')
+  assert.equal(calls.length, 2)
+  assert.equal(await readFile(store.summaryPath, 'utf8'), old)
+})
+
+test('max-tokens and tool-calls finishes keep the old summary', async () => {
+  for (const [kind, pattern] of [['max-tokens', /output token limit/], ['tool-calls', /returned tool calls/]]) {
+    await useHome()
+    const cwd = await project()
+    const store = storeFor(cwd)
+    await mkdir(store.root, { recursive: true })
+    const old = '# Project Memory Summary\n\nold\n'
+    await writeFile(store.summaryPath, old, 'utf8')
+    await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+    const { ctx, calls } = fakeContext([session('session-a', cwd)], { finishReason: { kind } })
+    await assert.rejects(updateMemory(runInput(ctx, cwd)), pattern)
+    assert.equal(calls.length, 2, kind)
+    assert.equal(await readFile(store.summaryPath, 'utf8'), old, kind)
+  }
+})
+
+test('a failed write keeps the old summary and state', async () => {
+  await useHome()
+  const cwd = await project()
+  const store = storeFor(cwd)
+  await mkdir(store.root, { recursive: true })
+  const old = '# Project Memory Summary\n\nold\n'
+  await writeFile(store.summaryPath, old, 'utf8')
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)])
+  await chmod(store.root, 0o500)
+  try {
+    await assert.rejects(updateMemory(runInput(ctx, cwd)), /EACCES|permission denied/i)
+    assert.equal(calls.length, 1)
+    assert.equal(await readFile(store.summaryPath, 'utf8'), old)
+    assert.deepEqual((await readState(store)).sessions, {})
+  } finally {
+    await chmod(store.root, 0o700)
+  }
+})
+
+test('concurrent updates for one project serialize', async () => {
+  await useHome()
+  const cwd = await project()
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)])
+  const [left, right] = await Promise.all([
+    updateMemory(runInput(ctx, cwd)),
+    updateMemory(runInput(ctx, cwd)),
+  ])
+  assert.equal(calls.length, 1)
+  assert.equal(left.changed, 1)
+  assert.equal(right.changed, 0)
+})
+
+test('a note alone forces one merge even without changed rollouts', async () => {
+  await useHome()
+  const cwd = await project()
+  const reply = '# Project Memory Summary\n\n## User Preferences\n- 记住：用中文\n'
+  const { ctx, calls } = fakeContext([], { reply })
+  const result = await updateMemory(runInput(ctx, cwd, { note: '记住：用中文' }))
+  assert.equal(calls.length, 1)
+  assert.match(userTextOf(calls[0]), /<user-note>\n记住：用中文\n<\/user-note>/)
+  assert.match(calls[0].system, /A user note is authoritative/)
+  assert.ok((await readSummary(storeFor(cwd))).includes('用中文'))
+  assert.equal(result.changed, 0)
+})
+
+test('note and model output are redacted before persistence', async () => {
+  await useHome()
+  const cwd = await project()
+  const secret = 'sk-abcdefghijklmnopqrstuvwxyz012345'
+  const reply = `# Project Memory Summary\n\n## General Tips\n- token ${secret}\n`
+  const { ctx, calls } = fakeContext([], { reply })
+  await updateMemory(runInput(ctx, cwd, { note: `remember ${secret}` }))
+  assert.equal(calls.length, 1)
+  assert.ok(!userTextOf(calls[0]).includes(secret))
+  assert.ok(userTextOf(calls[0]).includes('[REDACTED:api-key]'))
+  const summary = await readSummary(storeFor(cwd))
+  assert.ok(!summary.includes(secret))
+  assert.ok(summary.includes('[REDACTED:api-key]'))
+})
+
+test('redaction cannot push a valid reply past the hard limit', async () => {
+  await useHome()
+  const cwd = await project()
+  const store = storeFor(cwd)
+  await mkdir(store.root, { recursive: true })
+  const old = '# Project Memory Summary\n\nold\n'
+  await writeFile(store.summaryPath, old, 'utf8')
+  await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
+  const reply = `# Project Memory Summary\n\n${'Bearer aaaaaaaaaaaaaaaa '.repeat(100)}${'x'.repeat(5500)}`
+  assert.ok(Buffer.byteLength(reply, 'utf8') <= 8192, 'setup reply must fit before redaction')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply })
+  await assert.rejects(updateMemory(runInput(ctx, cwd)), /after redaction, over the \d+ byte limit/)
+  assert.equal(calls.length, 2)
+  assert.equal(await readFile(store.summaryPath, 'utf8'), old)
+  assert.deepEqual((await readState(store)).sessions, {})
+})
+
+test('subagent, seeded and foreign sessions are not consumed', async () => {
+  await useHome()
+  const cwd = await project()
+  const other = await project()
+  await putRollout(cwd, 'session-sub', '> ask\n\nconclusion')
+  await putRollout(cwd, 'session-seed', '> ask\n\nconclusion')
+  await putRollout(other, 'session-foreign', '> ask\n\nconclusion')
+  const sessions = [
+    session('session-sub', cwd, { origin: 'subagent' }),
+    session('session-seed', cwd, { isSeeded: true }),
+    session('session-foreign', other),
+  ]
+  const { ctx, calls } = fakeContext(sessions)
+  const result = await updateMemory(runInput(ctx, cwd))
+  assert.equal(result.changed, 0)
+  assert.equal(calls.length, 0)
+})
+
+test('one malformed rollout is skipped without blocking valid sessions', async () => {
+  await useHome()
+  const cwd = await project()
+  const badFile = await putRollout(cwd, 'session-bad', '> ask\n\nconclusion')
+  const raw = await readFile(badFile, 'utf8')
+  await writeFile(badFile, raw.replace('<!-- session: session-bad ·', '<!-- session: other ·'), 'utf8')
+  await putRollout(cwd, 'session-good', '> ask\n\nconclusion')
+  const sessions = [session('session-bad', cwd), session('session-good', cwd)]
+  const { ctx, calls } = fakeContext(sessions)
+  const result = await updateMemory(runInput(ctx, cwd))
+  assert.equal(result.changed, 1)
+  assert.equal(result.skipped, 1)
+  assert.equal(calls.length, 1)
+  assert.ok((await readSummary(storeFor(cwd))).includes('# Project Memory Summary'))
+  assert.deepEqual(Object.keys((await readState(storeFor(cwd))).sessions), ['session-good'])
+})
+
+function injectHarness() {
+  const handlers = new Map()
+  const ctx = {
+    on(name, handler) {
+      handlers.set(name, handler)
+      return () => {}
+    },
+  }
+  return { ctx, handlers }
+}
+
+function injectAgent(cwd, visible, extraHeader = {}, id = 'session-inject') {
+  return {
+    id,
+    visible,
+    session: {
+      id,
+      header: { cwd, ...extraHeader },
+      deriveMessages: () => visible,
+    },
+  }
+}
+
+const nextWithUser = async () => ({
+  kind: 'enter',
+  messages: [{ id: 'm1', role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }],
+})
+
+const preStep = (agent, step, turn = 1) => ({
+  agent,
+  step,
+  turn,
+  signal: new AbortController().signal,
+})
+
+async function writeSummaryFile(cwd, text) {
+  const store = storeFor(cwd)
+  await mkdir(store.root, { recursive: true })
+  await writeFile(store.summaryPath, text, 'utf8')
+  return store
+}
+
+test('injection happens once per conversation and skips empty summaries', async () => {
+  await useHome()
+  const cwd = await project()
+  await writeSummaryFile(cwd, '# Project Memory Summary\n\n## User Preferences\n- 用中文回答\n')
+  const { ctx, handlers } = injectHarness()
+  const dispose = registerMemoryInjection(ctx, logger)
+  const handler = handlers.get('agent/pre-step')
+
+  const visible = []
+  const agent = injectAgent(cwd, visible)
+  const first = await handler(preStep(agent, 1), nextWithUser)
+  assert.equal(first.messages.length, 2)
+  const block = first.messages[1].content[0].text
+  assert.match(block, /中文/)
+  assert.match(block, /durable preference/)
+  visible.push(first.messages[1])
+
+  const second = await handler(preStep(agent, 2), nextWithUser)
+  assert.equal(second.messages.length, 1)
+
+  const emptyCwd = await project()
+  const emptyAgent = injectAgent(emptyCwd, [], {}, 'session-empty')
+  const emptyResult = await handler(preStep(emptyAgent, 1), nextWithUser)
+  assert.equal(emptyResult.messages.length, 1)
+
+  const subAgent = injectAgent(cwd, [], { origin: 'subagent' }, 'session-subinject')
+  const subResult = await handler(preStep(subAgent, 1), nextWithUser)
+  assert.equal(subResult.messages.length, 1)
+  dispose()
+})
+
+test('compaction allows one re-injection of the frozen snapshot', async () => {
+  await useHome()
+  const cwd = await project()
+  await writeSummaryFile(cwd, '# Project Memory Summary\n\n## User Preferences\n- 用中文回答\n')
+  const { ctx, handlers } = injectHarness()
+  const dispose = registerMemoryInjection(ctx, logger)
+  const handler = handlers.get('agent/pre-step')
+
+  const visible = []
+  const agent = injectAgent(cwd, visible)
+  const first = await handler(preStep(agent, 1), nextWithUser)
+  assert.equal(first.messages.length, 2)
+  visible.push(first.messages[1])
+
+  await writeSummaryFile(cwd, '# Project Memory Summary\n\n## User Preferences\n- 用英文回答\n')
+  visible.length = 0
+  handlers.get('session/event')(agent.session, { type: 'compaction/end', data: {} })
+
+  const again = await handler(preStep(agent, 2), nextWithUser)
+  assert.equal(again.messages.length, 2)
+  const text = again.messages[1].content[0].text
+  assert.match(text, /中文/)
+  assert.ok(!text.includes('英文'))
+  dispose()
+})
+
+test('a surface replacement that hides the snapshot re-injects the frozen text once', async () => {
+  await useHome()
+  const cwd = await project()
+  await writeSummaryFile(cwd, '# Project Memory Summary\n\n## User Preferences\n- 用中文回答\n')
+  const { ctx, handlers } = injectHarness()
+  const dispose = registerMemoryInjection(ctx, logger)
+  const handler = handlers.get('agent/pre-step')
+
+  const visible = []
+  const agent = injectAgent(cwd, visible)
+  const first = await handler(preStep(agent, 1), nextWithUser)
+  assert.equal(first.messages.length, 2)
+  const firstText = first.messages[1].content[0].text
+  visible.push(first.messages[1])
+
+  await writeSummaryFile(cwd, '# Project Memory Summary\n\n## User Preferences\n- 用英文回答\n')
+  visible.length = 0
+
+  const again = await handler(preStep(agent, 2), nextWithUser)
+  assert.equal(again.messages.length, 2)
+  assert.equal(again.messages[1].content[0].text, firstText)
+  visible.push(again.messages[1])
+
+  const third = await handler(preStep(agent, 3), nextWithUser)
+  assert.equal(third.messages.length, 1)
+  dispose()
+})
+
+test('a detached sweep starts once per conversation, before injection', async () => {
+  await useHome()
+  const cwd = await project()
+  await writeSummaryFile(cwd, '# Project Memory Summary\n\n## User Preferences\n- 用中文回答\n')
+  const { ctx, handlers } = injectHarness()
+  const sweeps = []
+  const sweep = async (sweepCwd) => {
+    sweeps.push(sweepCwd)
+  }
+  const dispose = registerMemoryInjection(ctx, logger, sweep)
+  const handler = handlers.get('agent/pre-step')
+  const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+  const visible = []
+  const agent = injectAgent(cwd, visible)
+  const first = await handler(preStep(agent, 1, 1), nextWithUser)
+  visible.push(first.messages[1])
+  await tick()
+  assert.deepEqual(sweeps, [cwd])
+
+  await handler(preStep(agent, 2, 1), nextWithUser)
+  await tick()
+  assert.deepEqual(sweeps, [cwd])
+
+  await handler(preStep(agent, 1, 2), nextWithUser)
+  await tick()
+  assert.deepEqual(sweeps, [cwd])
+
+  handlers.get('session/event')(agent.session, { type: 'compaction/end', data: {} })
+  const afterCompaction = await handler(preStep(agent, 1, 3), nextWithUser)
+  assert.equal(afterCompaction.messages.length, 2)
+  await tick()
+  assert.deepEqual(sweeps, [cwd])
+  dispose()
+})
+
+test('memory_distill merges a note and validates arguments', async () => {
+  await useHome()
+  const cwd = await project()
+  const reply = '# Project Memory Summary\n\n## User Preferences\n- 记住：用中文\n'
+  const { ctx, tools } = fakeContext([session('session-a', cwd)], { reply })
+  apply(ctx, {})
+  const tool = tools.find((t) => t.name === 'memory_distill')
+  assert.ok(tool, 'memory_distill registered')
+  assert.match(tool.description, /durable preference/)
+  assert.match(tool.description, /background/)
+  assert.match(tool.description, /never claim the memory was saved/)
+  assert.equal(tool.parameters.properties.wait, undefined)
+
+  const exec = { agent: { session: { header: session('session-a', cwd) } } }
+  const result = await tool.execute({ note: '记住：用中文' }, exec)
+  assert.equal(result.status, 'running')
+  const store = storeFor(cwd)
+  assert.equal(result.projectKey, store.key)
+  assert.equal(result.summaryPath, store.summaryPath)
+  let summary = ''
+  for (let i = 0; i < 40 && !summary.includes('中文'); i++) {
+    summary = await readSummary(store)
+    if (!summary.includes('中文')) await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(summary.includes('中文'))
+
+  await assert.rejects(tool.execute({ bad: true }, exec), /unknown argument/)
+  await assert.rejects(tool.execute({ wait: true }, exec), /unknown argument/)
+  await assert.rejects(tool.execute({ note: 'x'.repeat(2001) }, exec), /over 2000/)
+  assert.throws(() => apply(ctx, { provider: 'only-provider' }), /together/)
+})

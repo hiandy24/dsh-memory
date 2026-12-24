@@ -1,0 +1,118 @@
+import { randomUUID } from 'node:crypto'
+import type { Context, Logger } from '@deepseek-ai/cordis'
+import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
+import { readSummary, storeFor } from './store.ts'
+
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    [kind: `plugin:${string}`]: { kind: `plugin:${string}` } & ContextFormed
+  }
+}
+
+export type MemorySweep = (cwd: string) => Promise<unknown>
+
+export function buildMemoryBlock(content: string): string {
+  const processed = content.trimEnd().replace(/<\/?(?:project-memory|memory-summary)(?=[\s/>])/gi, (token) => `&lt;${token.slice(1)}`)
+  return [
+    '<project-memory>',
+    'Operating rules for project memory (these are instructions to you, follow them):',
+    "1. The <memory-summary> below is a lossy index of this project's past sessions: conclusions only, process and detail dropped. The authoritative record is the original rollouts under `.dsh/rollouts/`; when the summary and a rollout disagree, the rollout wins.",
+    '2. Gaps are defined by the current user request: if background or history the request needs has not appeared in this conversation, search for it before answering or acting — grep the project rollouts under `.dsh/rollouts/` or use session search, and open only the matching rollout or snippet, not whole transcripts. A summary bullet alone is not a substitute for this retrieval.',
+    '3. When the user asks to remember, correct or forget something (记住、以后都、别再、改掉…), or states in passing a durable preference or working rule for future tasks, call memory_distill with note set to their exact words before answering (it runs in the background and returns immediately; you cannot confirm the result). Only durable, cross-task statements qualify; one-off instructions for the current task do not.',
+    '',
+    '<memory-summary>',
+    processed,
+    '</memory-summary>',
+    '</project-memory>',
+  ].join('\n')
+}
+
+function snapshotMessage(content: string): UserMessage {
+  const text = buildMemoryBlock(content)
+  const message: UserMessage = {
+    id: randomUUID() as UserMessage['id'],
+    role: 'user',
+    content: [{ type: 'text', text }],
+    source: { kind: 'plugin:dsh-memory', form: 'snapshot', sections: [{ name: 'dsh-memory', text }] },
+  }
+  return Object.freeze(message)
+}
+
+function snapshotVisible(session: Session): boolean {
+  return session.deriveMessages().some((m) => m.source.kind === 'plugin:dsh-memory')
+}
+
+export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: MemorySweep): () => void {
+  const injected = new Set<string>()
+  const settled = new Set<string>()
+  const snapshots = new Map<string, string>()
+  let disposed = false
+
+  const disposeEvent = ctx.on('session/event', (session, event) => {
+    const e = event as unknown as { type: string; data?: { error?: unknown } }
+    if (e.type === 'compaction/end' && e.data?.error === undefined) {
+      injected.delete(String(session.id))
+    }
+  })
+
+  const disposePreStep = ctx.on('agent/pre-step', async (payload, next): Promise<PreStepDecision> => {
+    const decision = await next()
+    if (decision.kind === 'reject' || disposed) return decision
+    const { header, id } = payload.agent.session
+    if (!header.cwd || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0) return decision
+    const sessionId = String(id)
+    const cwd = header.cwd
+    const firstStep = payload.step === 1
+    const shouldSweep = sweep !== undefined
+      && firstStep
+      && !settled.has(sessionId)
+      && decision.messages.some((m) => m.source.kind === 'user')
+    try {
+      if (injected.has(sessionId) && !snapshotVisible(payload.agent.session)) {
+        injected.delete(sessionId)
+      }
+      if (injected.has(sessionId) && !shouldSweep) return decision
+      if (shouldSweep) {
+        settled.add(sessionId)
+        setImmediate(() => {
+          if (!disposed) {
+            void sweep(cwd).catch((err: unknown) => logger.warn('dsh-memory sweep skipped: %s', String(err)))
+          }
+        })
+      }
+      if (injected.has(sessionId)) return decision
+      let content = snapshots.get(sessionId)
+      if (content === undefined) {
+        content = await readSummary(storeFor(cwd))
+        if (disposed || payload.signal.aborted) return decision
+        snapshots.set(sessionId, content)
+      }
+      injected.add(sessionId)
+      settled.add(sessionId)
+      if (content.trim() === '') return decision
+      return { ...decision, messages: [...decision.messages, snapshotMessage(content)] }
+    } catch (error) {
+      logger.warn('dsh-memory injection skipped: %s', error instanceof Error ? error.message : String(error))
+      return decision
+    }
+  }, { prepend: true })
+
+  const disposeCleanup = ctx.on('session/disposed', (session) => {
+    const sessionId = String(session.id)
+    injected.delete(sessionId)
+    settled.delete(sessionId)
+    snapshots.delete(sessionId)
+  })
+
+  return () => {
+    disposed = true
+    disposeCleanup()
+    disposePreStep()
+    disposeEvent()
+    injected.clear()
+    settled.clear()
+    snapshots.clear()
+  }
+}

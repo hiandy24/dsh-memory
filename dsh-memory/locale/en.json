@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-memory",
+    "description": "Maintains per-project session summaries and a searchable handbook, and adds a short memory summary to the conversation."
+  }
+}

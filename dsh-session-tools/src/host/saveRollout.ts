@@ -1,0 +1,283 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
+import type { SessionEvent } from '@deepseek-ai/dsh-session';
+
+export interface RolloutHeader {
+  readonly id: string;
+  readonly createdAt: number;
+  readonly cwd?: string;
+}
+
+type Segment =
+  | { kind: 'user'; text: string }
+  | { kind: 'assistant'; text: string; hasToolCalls: boolean }
+  | { kind: 'tool'; name: string; args: string; result?: { text: string; isError: boolean } };
+
+export interface RenderedSession {
+  title: string;
+  sessionId: string;
+  cwd: string;
+  createdAt: number;
+  turns: Segment[][];
+  toolCalls: number;
+  messages: number;
+}
+
+interface ContentBlockLike {
+  type?: unknown;
+  text?: unknown;
+}
+
+function textOf(blocks: unknown): string {
+  if (!Array.isArray(blocks)) return '';
+  const parts: string[] = [];
+  for (const block of blocks as ContentBlockLike[]) {
+    if (block !== null && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+      parts.push(block.text);
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function dataOf(event: SessionEvent): Record<string, any> {
+  return (event.data ?? {}) as Record<string, any>;
+}
+
+export function renderSessionFromEvents(
+  events: readonly SessionEvent[],
+  header: RolloutHeader,
+): RenderedSession {
+  if (typeof header.cwd !== 'string' || !isAbsolute(header.cwd)) {
+    throw new Error('Rollout requires an absolute session cwd');
+  }
+  const cwd: string = header.cwd;
+  let title = header.id;
+  const turns: Segment[][] = [];
+  let segments: Segment[] = [];
+  const calls = new Map<string, Extract<Segment, { kind: 'tool' }>>();
+  let toolCalls = 0;
+
+  const flush = (): void => {
+    if (segments.length > 0) {
+      turns.push(segments);
+    }
+    segments = [];
+    calls.clear();
+  };
+
+  for (const event of events) {
+    const data = dataOf(event);
+    if (event.type === 'session/title') {
+      const rawTitle = typeof data.title === 'string' ? data.title : '';
+      title = rawTitle.trim().replace(/[\r\n]+/g, ' ') || header.id;
+    } else if (event.type === 'turn/start' || event.type === 'turn/end') {
+      flush();
+    } else if (event.type === 'user/message') {
+      if (event.surfaceOp !== 'append') continue;
+      if (data.source?.kind !== 'user') continue;
+      const text = textOf(data.content);
+      if (!text) continue;
+      segments.push({ kind: 'user', text });
+    } else if (event.type === 'assistant/message') {
+      if (event.surfaceOp !== 'append') continue;
+      const content = Array.isArray(data.message?.content) ? data.message.content : [];
+      const text = textOf(content);
+      if (!text) continue;
+      segments.push({
+        kind: 'assistant',
+        text,
+        hasToolCalls: content.some(
+          (block: ContentBlockLike) => block !== null && typeof block === 'object' && block.type === 'tool-call',
+        ),
+      });
+    } else if (event.type === 'tool/call') {
+      const entry: Extract<Segment, { kind: 'tool' }> = {
+        kind: 'tool',
+        name: typeof data.name === 'string' ? data.name : String(data.name ?? ''),
+        args: typeof data.arguments === 'string' ? data.arguments : String(data.arguments ?? ''),
+      };
+      segments.push(entry);
+      calls.set(String(data.callId), entry);
+      toolCalls++;
+    } else if (event.type === 'tool/result') {
+      if (event.surfaceOp !== 'append') continue;
+      const callId = String(data.message?.toolCallId);
+      let entry = calls.get(callId);
+      if (!entry) {
+        entry = { kind: 'tool', name: 'unknown', args: '' };
+        segments.push(entry);
+        calls.set(callId, entry);
+      }
+      entry.result = {
+        text: textOf(data.message?.content),
+        isError: data.message?.isError === true,
+      };
+    }
+  }
+  flush();
+
+  let messages = 0;
+  for (const turn of turns) messages += turn.length;
+
+  return {
+    title,
+    sessionId: header.id,
+    cwd,
+    createdAt: header.createdAt,
+    turns,
+    toolCalls,
+    messages,
+  };
+}
+
+function fence(text: string, language = ''): string {
+  let longest = 0;
+  for (const match of text.matchAll(/`+/g)) {
+    if (match[0].length > longest) longest = match[0].length;
+  }
+  const marker = '`'.repeat(Math.max(3, longest + 1));
+  return `${marker}${language}\n${text}\n${marker}`;
+}
+
+type ToolSegment = Extract<Segment, { kind: 'tool' }>;
+
+function toolSection(segment: ToolSegment): string {
+  const parts: string[] = [`**Tool: \`${segment.name}\`**`];
+  if (segment.args.trim()) {
+    let rendered = segment.args;
+    try {
+      rendered = JSON.stringify(JSON.parse(segment.args), null, 2);
+    } catch {
+      // keep the raw args text
+    }
+    parts.push(fence(rendered, 'json'));
+  }
+  if (segment.result) {
+    parts.push(segment.result.isError ? '**Result (error)**' : '**Result**');
+    parts.push(fence(segment.result.text));
+  }
+  return parts.join('\n\n');
+}
+
+export function renderMarkdown(session: RenderedSession): string {
+  const sections: string[] = [
+    `# ${session.title}`,
+    `<!-- session: ${session.sessionId} · cwd: ${session.cwd} · tool calls: ${session.toolCalls} · exported by dsh-session-tools -->`,
+  ];
+  for (const turnSegments of session.turns) {
+    const turnSections: string[] = [];
+    const folded: string[] = [];
+    const flushFolded = (): void => {
+      if (folded.length === 0) return;
+      const n = folded.length;
+      turnSections.push(
+        `<details><summary>${n} previous message${n === 1 ? '' : 's'}</summary>\n\n${folded.join('\n\n')}\n\n</details>`,
+      );
+      folded.length = 0;
+    };
+    turnSegments.forEach((segment, index) => {
+      const isLast = index === turnSegments.length - 1;
+      if (segment.kind === 'user') {
+        flushFolded();
+        turnSections.push(
+          segment.text
+            .split('\n')
+            .map((line) => (line ? `> ${line}` : '>'))
+            .join('\n'),
+        );
+      } else if (isLast && segment.kind === 'assistant' && !segment.hasToolCalls) {
+        flushFolded();
+        turnSections.push(segment.text);
+      } else if (segment.kind === 'tool') {
+        folded.push(toolSection(segment));
+      } else {
+        folded.push(segment.text);
+      }
+    });
+    flushFolded();
+    sections.push(...turnSections);
+  }
+  return sections.join('\n\n') + '\n';
+}
+
+export function rolloutFileName(createdAt: number, id: string): string {
+  if (!Number.isSafeInteger(createdAt) || createdAt < 0 || !id) {
+    throw new Error('Invalid rollout header');
+  }
+  const stamp = new Date(createdAt).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const key = /^[A-Za-z0-9_-]{1,128}$/.test(id)
+    ? id
+    : `~${createHash('sha256').update(id).digest('hex')}`;
+  return `${stamp}-${key}.md`;
+}
+
+async function selectTarget(
+  dir: string,
+  canonical: string,
+  id: string,
+): Promise<{ name: string; exists: boolean }> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+  if (files.includes(canonical)) {
+    return { name: canonical, exists: true };
+  }
+  if (/^session-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) {
+    const suffix = `-${id}.md`;
+    const prefix = `${canonical.slice(0, canonical.length - suffix.length)}-`;
+    const slugPattern = /^[a-z0-9\u4e00-\u9fff-]{1,40}$/;
+    const candidates = files
+      .filter((name) => name.startsWith(prefix) && name.endsWith(suffix))
+      .filter((name) => slugPattern.test(name.slice(prefix.length, name.length - suffix.length)))
+      .sort();
+    for (const candidate of candidates) {
+      let handle: Awaited<ReturnType<typeof open>> | undefined;
+      try {
+        handle = await open(join(dir, candidate), 'r');
+        const buffer = Buffer.alloc(8192);
+        const { bytesRead } = await handle.read(buffer, 0, 8192, 0);
+        const text = buffer.subarray(0, bytesRead).toString('utf8');
+        const line = text.split('\n')[2] ?? '';
+        if (
+          line.startsWith(`<!-- session: ${id} · cwd: `) &&
+          line.endsWith(' · exported by dsh-session-tools -->')
+        ) {
+          return { name: candidate, exists: true };
+        }
+      } catch {
+        // try the next candidate
+      } finally {
+        await handle?.close().catch(() => {});
+      }
+    }
+  }
+  return { name: canonical, exists: false };
+}
+
+export async function writeRollout(
+  session: RenderedSession,
+): Promise<{ path: string; bytes: number; overwritten: boolean }> {
+  if (typeof session.cwd !== 'string' || !isAbsolute(session.cwd)) {
+    throw new Error('Rollout requires an absolute session cwd');
+  }
+  const dir = join(session.cwd, '.dsh', 'rollouts');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const canonical = rolloutFileName(session.createdAt, session.sessionId);
+  const target = await selectTarget(dir, canonical, session.sessionId);
+  const path = join(dir, target.name);
+  const tmp = join(dir, `.rollout-${randomUUID()}.tmp`);
+  const text = renderMarkdown(session);
+  try {
+    const handle = await open(tmp, 'wx', 0o600);
+    try {
+      await handle.writeFile(text, 'utf8');
+    } finally {
+      await handle.close();
+    }
+    await rename(tmp, path);
+  } catch (error) {
+    await unlink(tmp).catch(() => {});
+    throw error;
+  }
+  return { path, bytes: Buffer.byteLength(text), overwritten: target.exists };
+}
