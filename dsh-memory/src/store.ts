@@ -4,8 +4,8 @@ import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
-export const SUMMARY_MAX_BYTES = 8 * 1024
-export const SUMMARY_TARGET_BYTES = 7 * 1024
+export const SUMMARY_MAX_BYTES = 12 * 1024
+export const SUMMARY_TARGET_BYTES = 10 * 1024
 export const STATE_VERSION = 1
 
 export function memoryBytes(text: string): number {

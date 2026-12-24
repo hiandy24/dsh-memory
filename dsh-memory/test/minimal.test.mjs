@@ -260,14 +260,14 @@ test('an oversized reply is retried shorter instead of trimmed', async () => {
   const cwd = await project()
   await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
   const short = '# Project Memory Summary\n\n## General Tips\n- short\n'
-  const reply = (options) => (userTextOf(options).includes('rejected') ? short : 'x'.repeat(9000))
+  const reply = (options) => (userTextOf(options).includes('rejected') ? short : 'x'.repeat(13000))
   const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply })
   const result = await updateMemory(runInput(ctx, cwd))
   assert.equal(calls.length, 2)
-  assert.match(userTextOf(calls[0]), /Current summary: \(empty\); aim for 7168 bytes, hard limit 8192 bytes/)
+  assert.match(userTextOf(calls[0]), /Current summary: \(empty\); aim for 10240 bytes, hard limit 12288 bytes/)
   assert.match(userTextOf(calls[1]), /previous reply was rejected/)
-  assert.match(userTextOf(calls[1]), /at most 7168 UTF-8 bytes/)
-  assert.ok(result.summaryBytes <= 8192)
+  assert.match(userTextOf(calls[1]), /at most 10240 UTF-8 bytes/)
+  assert.ok(result.summaryBytes <= 12288)
   assert.equal(await readFile(storeFor(cwd).summaryPath, 'utf8'), short)
   assert.equal(Object.keys((await readState(storeFor(cwd))).sessions).length, 1)
 })
@@ -280,7 +280,7 @@ test('an oversized reply that stays too long keeps the old summary', async () =>
   const old = '# Project Memory Summary\n\nold\n'
   await writeFile(store.summaryPath, old, 'utf8')
   await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
-  const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply: 'x'.repeat(9000) })
+  const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply: 'x'.repeat(13000) })
   await assert.rejects(updateMemory(runInput(ctx, cwd)), /over the \d+ byte limit/)
   assert.equal(calls.length, 2)
   assert.equal(await readFile(store.summaryPath, 'utf8'), old)
@@ -397,8 +397,8 @@ test('redaction cannot push a valid reply past the hard limit', async () => {
   const old = '# Project Memory Summary\n\nold\n'
   await writeFile(store.summaryPath, old, 'utf8')
   await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
-  const reply = `# Project Memory Summary\n\n${'Bearer aaaaaaaaaaaaaaaa '.repeat(100)}${'x'.repeat(5500)}`
-  assert.ok(Buffer.byteLength(reply, 'utf8') <= 8192, 'setup reply must fit before redaction')
+  const reply = `# Project Memory Summary\n\n${'Bearer aaaaaaaaaaaaaaaa '.repeat(100)}${'x'.repeat(9500)}`
+  assert.ok(Buffer.byteLength(reply, 'utf8') <= 12288, 'setup reply must fit before redaction')
   const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply })
   await assert.rejects(updateMemory(runInput(ctx, cwd)), /after redaction, over the \d+ byte limit/)
   assert.equal(calls.length, 2)
