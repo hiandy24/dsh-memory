@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, utimes, writeFile, chmod } from
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
-import { apply } from '../src/index.ts'
+import { apply } from '../src/memory-entry.ts'
 import { registerMemoryInjection } from '../src/memory/inject.ts'
 import { readEvidence } from '../src/memory/rollout.ts'
 import { updateMemory } from '../src/memory/run.ts'
@@ -643,4 +643,10 @@ test('memory_distill merges a note and validates arguments', async () => {
   await assert.rejects(tool.execute({ wait: true }, exec), /unknown argument/)
   await assert.rejects(tool.execute({ note: 'x'.repeat(2001) }, exec), /over 2000/)
   assert.throws(() => apply(ctx, { provider: 'only-provider' }), /together/)
+})
+
+test('memory subpath entry declares its full service requirements', async () => {
+  const entry = await import('../src/memory-entry.ts')
+  assert.equal(entry.name, 'dsh-memory')
+  assert.deepEqual(entry.inject, ['tools', 'llm', 'sessionQuery', 'workspaceRegistry'])
 })

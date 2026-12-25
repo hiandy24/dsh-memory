@@ -11,8 +11,11 @@ await rm(join(packageDir, 'lib'), { recursive: true, force: true })
 
 const nodeOptions = {
   absWorkingDir: packageDir,
-  entryPoints: ['src/index.ts'],
-  outfile: 'lib/index.js',
+  entryPoints: [
+    { in: 'src/index.ts', out: 'index' },
+    { in: 'src/memory-entry.ts', out: 'memory' },
+  ],
+  outdir: 'lib',
   bundle: true,
   platform: 'node',
   format: 'esm',

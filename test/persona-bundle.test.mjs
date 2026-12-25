@@ -31,8 +31,8 @@ const EXPECTED_IDS = [
   'present', 'tool-document', 'tool-plugin-manager', 'tool-plugin-market',
 ];
 
-test('bundle patch registers dsh-memory and overrides preset-standard only', () => {
-  assert.match(patchText, /- insert:\s*\n {4}- id: dsh-memory\s*\n {6}name: dsh-memory/);
+test('bundle patch registers both entries and overrides preset-standard only', () => {
+  assert.match(patchText, /- insert:\s*\n {4}- id: dsh-memory-session-tools\s*\n {6}name: dsh-memory\s*\n {4}- id: dsh-memory\s*\n {6}name: dsh-memory\/memory/);
   const overrides = patchLines.filter((l) => /^- id: preset-/.test(l));
   assert.deepEqual(overrides, ['- id: preset-standard'], 'only standard is overridden');
 });

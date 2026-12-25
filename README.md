@@ -1,6 +1,6 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.2.1），合并了两部分能力，行为与合并前的
+一个 DSH host-only 插件包（v1.3.0），合并了两部分能力，行为与合并前的
 `dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致；安装本包同时会把随附的
 charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
 `preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）。
@@ -58,6 +58,24 @@ npm run check   # typecheck + node --test + build（esbuild bundle + tsc declara
 
 需要 Node ≥ 22.19.0（测试与 CLI 通过 Node 原生 TypeScript type-stripping 直接 import
 `src/*.ts`）。
+
+## 安装前置条件（供执行安装的 agent 先核）
+
+本包在宿主里是两个独立入口、两行注册，激活门槛不同——安装 agent 应先确认目标
+profile 满足对应服务，再装、再验证：
+
+| 入口 | 提供的能力 | 需要的宿主服务 |
+|---|---|---|
+| `dsh-memory`（根入口） | `session_list` / `session_transcript_read` / `session_send`、rollout 写入与归档同步 | `tools`、`sessionQuery` |
+| `dsh-memory/memory`（子路径入口） | 记忆注入、后台合并、`memory_distill` | `tools`、`llm`、`sessionQuery`、`workspaceRegistry` |
+
+- 标准的 web / base profile 两组服务齐备，可直接安装。
+- 若缺 `llm`（提供模型路由的 bundle 没启用或 provider 没配凭据）或缺
+  `workspaceRegistry`，记忆入口会停在“等待服务”状态、工具不会注册，但会话工具
+  照常工作，不必因此回滚整个包。补齐服务（启用相应 bundle、为默认模型 provider
+  配好凭据、确认 workspace 注册可用）后重组即可激活，无需重装本包。
+- 安装后验证：先调 `session_list` 确认会话入口已注册；再看工具列表里是否有
+  `memory_distill`，有则记忆入口已激活；没有就按插件页对应行的等待原因排查服务。
 
 ## 安装
 

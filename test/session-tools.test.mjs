@@ -362,10 +362,12 @@ test('invalid mode is rejected', async () => {
   );
 });
 
-test('index apply registers the four tools and dispose cleans up', async () => {
+test('index apply registers the three session tools and dispose cleans up', async () => {
   const index = await import('../src/index.ts');
-  assert.equal(index.name, 'dsh-memory');
-  assert.deepEqual(index.inject, ['tools', 'llm', 'sessionQuery', 'workspaceRegistry']);
+  assert.equal(index.name, 'dsh-session-tools');
+  // Root entry must not hard-depend on llm/workspaceRegistry: session tools
+  // stay available in profiles where memory services are absent.
+  assert.deepEqual(index.inject, ['tools', 'sessionQuery']);
   const { ctx, tools } = makeContext({ records: [] });
   let cleanup;
   ctx.effect = (fn) => {
@@ -375,8 +377,11 @@ test('index apply registers the four tools and dispose cleans up', async () => {
   const ons = [];
   ctx.on = () => () => ons.push('disposed');
   ctx.sessionQuery.listSessions = async () => [];
+  // Deliberately no ctx.llm / workspaceRegistry on this fake: registration
+  // of the session tools must not touch them.
+  assert.equal(ctx.llm, undefined);
   index.apply(ctx);
-  assert.deepEqual([...tools.keys()].sort(), ['memory_distill', 'session_list', 'session_send', 'session_transcript_read']);
+  assert.deepEqual([...tools.keys()].sort(), ['session_list', 'session_send', 'session_transcript_read']);
   cleanup();
   assert.equal(tools.size, 0);
   assert.ok(ons.length >= 2);
