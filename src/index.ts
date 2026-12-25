@@ -12,11 +12,13 @@ import { registerSessionSendTool } from './session/sendSession.ts'
 export const name = 'dsh-memory'
 export const inject = ['tools', 'llm', 'sessionQuery', 'workspaceRegistry']
 
-const DEFAULT_ROUTE: LlmRoute = { provider: 'deepseek-official', model: 'deepseek-flash' }
 const SWEEP_TIMEOUT_MS = 300_000
 
-function resolveRoute(raw: unknown): LlmRoute {
-  if (raw === undefined || raw === null) return DEFAULT_ROUTE
+// No explicit route configured: follow the agent default model at call time
+// (read fresh each time, since the default selection is volatile config).
+// An explicit {provider, model} pair in this plugin's config overrides it.
+function resolveRoute(raw: unknown): LlmRoute | undefined {
+  if (raw === undefined || raw === null) return undefined
   if (typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('dsh-memory: config must be an object.')
   }
@@ -30,12 +32,34 @@ function resolveRoute(raw: unknown): LlmRoute {
   if ((provider === '') !== (model === '')) {
     throw new Error('dsh-memory: config `provider` and `model` must be supplied together.')
   }
-  if (provider === '' && model === '') return DEFAULT_ROUTE
+  if (provider === '' && model === '') return undefined
+  return { provider, model }
+}
+
+function currentDefaultRoute(ctx: Context): LlmRoute {
+  const holder = ctx as unknown as { get?: (serviceName: string) => unknown }
+  const service = holder.get?.('agentDefaultModel') as
+    | { currentSelection?: () => { provider?: unknown; model?: unknown } }
+    | undefined
+  let selection: { provider?: unknown; model?: unknown } | undefined
+  try {
+    selection = service?.currentSelection?.()
+  } catch {
+    selection = undefined
+  }
+  const provider = typeof selection?.provider === 'string' ? selection.provider.trim() : ''
+  const model = typeof selection?.model === 'string' ? selection.model.trim() : ''
+  if (provider === '' || model === '') {
+    throw new Error('dsh-memory: no default model route available; configure the agent default model or set this plugin\'s provider/model.')
+  }
+  // Provider/model only: the default selection's reasoning effort is not
+  // carried into background merges (provider default applies).
   return { provider, model }
 }
 
 export function apply(ctx: Context, config?: unknown): void {
-  const route = resolveRoute(config)
+  const configuredRoute = resolveRoute(config)
+  const route = (): LlmRoute => configuredRoute ?? currentDefaultRoute(ctx)
   const logger = ctx.logger('dsh-memory')
 
   const archivedSessionIds = (): readonly unknown[] => {
@@ -67,7 +91,7 @@ export function apply(ctx: Context, config?: unknown): void {
       sessionQuery: ctx.sessionQuery,
       archivedSessionIds: archivedSessionIds(),
       cwd,
-      route,
+      route: route(),
       signal,
       logger,
     })

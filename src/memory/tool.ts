@@ -19,7 +19,7 @@ export interface ToolDeps {
   readonly llm: Parameters<typeof updateMemory>[0]['llm']
   readonly sessionQuery: SessionQueryEngine
   readonly archivedSessionIds: () => readonly unknown[]
-  readonly route: LlmRoute
+  readonly route: () => LlmRoute
 }
 
 function parseArgs(raw: unknown): { note?: string } {
@@ -78,7 +78,7 @@ export function createDistillTool(ctx: Context, deps: ToolDeps): ToolDefinition 
         sessionQuery: deps.sessionQuery,
         archivedSessionIds: deps.archivedSessionIds(),
         cwd: header.cwd,
-        route: deps.route,
+        route: deps.route(),
         ...(args.note === undefined ? {} : { note: args.note }),
         signal,
         logger: ctx.logger('dsh-memory'),

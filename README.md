@@ -1,6 +1,6 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.1.2），合并了两部分能力，行为与合并前的
+一个 DSH host-only 插件包（v1.2.0），合并了两部分能力，行为与合并前的
 `dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致；安装本包同时会把随附的
 charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
 `preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）。
@@ -42,9 +42,10 @@ DSH 自带的会话检索是整词/短语匹配（SQLite FTS5，`unicode61` 分�
   硬上限 12 KB）
   （`$DSH_HOME/memory/<projectKey>/memory_summary.md` + `state.json`），新会话首步注入冻结的
   摘要快照；内部按文件契约协作，不改 rollout 文件。非目标见 [REQUIREMENTS.md](REQUIREMENTS.md)。
-- `memory_distill` — 后台合并入口（立即返回、无等待参数）；可选 config
-  `{ "provider": "...", "model": "..." }` 成对指定合并用 LLM 路由，
-  默认 `deepseek-official` / `deepseek-flash`。
+- `memory_distill` — 后台合并入口（立即返回、无等待参数）；合并用 LLM 路由默认
+  跟随会话默认模型（每次调用时读取 agent-default-model 配置，
+  只取 provider/model，不带其 reasoningEffort）；可选 config
+  `{ "provider": "...", "model": "..." }` 成对显式覆盖。
 
 Rollout Markdown 可能含敏感工具参数/结果——不要提交 rollout 文件。
 

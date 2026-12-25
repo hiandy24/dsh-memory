@@ -82,7 +82,11 @@ function fakeContext(sessions, { reply = '# Project Memory Summary\n\n## User Pr
       body()
     },
     get(name) {
-      return name === 'workspaceRegistry' ? { archivedSessionIds: [] } : undefined
+      if (name === 'workspaceRegistry') return { archivedSessionIds: [] }
+      if (name === 'agentDefaultModel') {
+        return { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) }
+      }
+      return undefined
     },
     llm: {
       async *stream(options) {
