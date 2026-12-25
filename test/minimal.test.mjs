@@ -612,7 +612,7 @@ test('memory_distill merges a note and validates arguments', async () => {
   await useHome()
   const cwd = await project()
   const reply = '# Project Memory Summary\n\n## User Preferences\n- 记住：用中文\n'
-  const { ctx, tools } = fakeContext([session('session-a', cwd)], { reply })
+  const { ctx, tools, calls } = fakeContext([session('session-a', cwd)], { reply })
   apply(ctx, {})
   const tool = tools.find((t) => t.name === 'memory_distill')
   assert.ok(tool, 'memory_distill registered')
@@ -633,6 +633,10 @@ test('memory_distill merges a note and validates arguments', async () => {
     if (!summary.includes('中文')) await new Promise((resolve) => setTimeout(resolve, 25))
   }
   assert.ok(summary.includes('中文'))
+  // No explicit route configured: the merge must have used the agent default
+  // model's provider/model (the fake's currentSelection), not a hardcoded route.
+  assert.equal(calls[0]?.provider, 'test-provider')
+  assert.equal(calls[0]?.model, 'test-model')
 
   await assert.rejects(tool.execute({ bad: true }, exec), /unknown argument/)
   await assert.rejects(tool.execute({ wait: true }, exec), /unknown argument/)
