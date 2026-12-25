@@ -11,7 +11,7 @@
 
 1. **会话工具部分**（原 dsh-session-tools 0.6.0）：模型工具 `session_list` / `session_transcript_read` /
    `session_send` + 每回合自动维护可读 Markdown rollout + 归档同步 + 历史回填 CLI。
-2. **记忆部分**（原 dsh-memory 0.4.0）：消费本包写出的 rollout 合并成 ≤8 KB 项目摘要，新会话首步注入；
+2. **记忆部分**（原 dsh-memory 0.4.0）：消费本包写出的 rollout 合并成项目摘要（目标 10 KB、硬上限 12 KB），新会话首步注入；
    单工具 `memory_distill`。
 
 合并方式是打包/入口合并，不是行为重写：四个工具与全部模块行为、常量、错误文案保持不变；
