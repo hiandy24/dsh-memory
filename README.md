@@ -1,6 +1,6 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.1.1），合并了两部分能力，行为与合并前的
+一个 DSH host-only 插件包（v1.1.2），合并了两部分能力，行为与合并前的
 `dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致；安装本包同时会把随附的
 charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
 `preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）。
@@ -21,8 +21,8 @@ DSH 自带的会话检索是整词/短语匹配（SQLite FTS5，`unicode61` 分�
 2. **构建记忆（含索引关键词）**：后台把变化了的 rollout 合并成一份不超过硬上限
    12 KB（目标 10 KB）的有损索引摘要，条目保留关键字符串（路径、命令、人名、
    用户原话措辞）充当索引关键词。新会话首步注入这份摘要，模型据此判断自己缺什么
-   背景，再到 rollout 原文里按字面子串检索定位（中文片段可命中的正是这一步），
-   原生 session search（若可用）只作英文整词/短语的补充。摘要与 rollout 冲突时
+   背景，再到 rollout 原文里按字面子串检索定位——这对中文片段和英文词、标识符
+   片段同样适用；原生 session search 只在需要元数据筛选等细节时补充。摘要与 rollout 冲突时
    以 rollout 为准。
 
 **会话工具与 rollout 维护**
