@@ -1,6 +1,6 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.3.1，npm 包名 `@hiandy24/dsh-memory`），合并了两部分能力，行为与合并前的
+一个 DSH host-only 插件包（v1.3.2，npm 包名 `@hiandy24/dsh-memory`），合并了两部分能力，行为与合并前的
 `dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致；安装本包同时会把随附的
 charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
 `preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）。
@@ -90,3 +90,25 @@ dsh plugin --profile web add github:<owner>/<repo>#<commit-sha>
 git 安装拉取的是源码，pnpm 会运行本包的 `prepare` 脚本构建 `lib/`；pnpm ≥10 首次会拒绝执行
 构建脚本，按报错提示把包键加入该 profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 后重跑。
 请只对可信来源授权，并用完整 commit SHA 钉住版本。
+
+### 一句话安装（把这段粘进 DSH 对话，交给 agent 做完并自检）
+
+```text
+请把 DSH 插件 @hiandy24/dsh-memory 安装到 web profile，并逐条验收，不要装完就停：
+1. 先核前置服务：dsh --profile web --dump-config 里应有 llm、tools、
+   session-query-sqlite、workspace 等行；缺哪项先补哪个 bundle（通常选完整 web
+   profile 即可齐备），缺凭据的 provider 去 Models 页配好，不要跳过。
+2. 安装：dsh plugin --profile web add 'github:hiandy24/dsh-memory#<完整SHA>'
+   首次若报 ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED，按提示把包键加入该 profile 的
+   pnpm-workspace.yaml 的 allowBuilds 后重跑。
+3. 检查 $DSH_HOME/profiles/web/package.json：dependencies 含
+   "@hiandy24/dsh-memory"，dsh.profile.bundles 含同名项；缺了就补登记（没有它
+   patch 层不生效）。
+4. 再次 dump-config，确认含两行注册（dsh-memory 根入口与
+   @hiandy24/dsh-memory/memory 子入口）且 preset-standard 已被本包替换，
+   无 activated failed。
+5. 冒烟：调 session_list 应正常；工具列表出现 memory_distill 才算记忆入口
+   已激活；缺失时按 Plugins 页对应行的等待原因补服务后重组，不要静默结束。
+6. 任何要写入 profile 目录的操作被权限策略拦住时，向用户申请 Full access 或
+   请其批准，不要绕过、不要静默失败。
+```
