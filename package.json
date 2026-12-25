@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "DSH session tools and per-project memory: list/read/search sessions, maintain rollout Markdown, merge changed rollouts into one short summary, and inject it into new conversations.",
   "type": "module",
   "license": "MIT",

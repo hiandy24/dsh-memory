@@ -149,11 +149,11 @@ export function registerSessionListTool(ctx: Context): () => void {
     parameters: {
       type: 'object',
       properties: {
-        cwd: { type: 'string' },
-        include_subagents: { type: 'boolean' },
-        include_titles: { type: 'boolean' },
-        limit: { type: 'integer', minimum: 1, maximum: 100 },
-        offset: { type: 'integer', minimum: 0 },
+        cwd: { type: 'string', description: 'Only sessions whose cwd exactly equals this value. Default: all workspaces.' },
+        include_subagents: { type: 'boolean', description: 'Include subagent child sessions. Default false (top-level only).' },
+        include_titles: { type: 'boolean', description: 'Resolve each listed session\'s title (one log replay per session on the page). Default true; set false for a fast metadata-only listing.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Page size, 1 to 100. Default 20.' },
+        offset: { type: 'integer', minimum: 0, description: 'Zero-based page offset into the newest-first list. Default 0.' },
       },
       additionalProperties: false,
     },

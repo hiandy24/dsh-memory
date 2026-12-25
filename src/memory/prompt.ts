@@ -58,6 +58,7 @@ function systemPrompt(): string {
     '- Existing items are not sacred: delete or rewrite stale, low-signal or superseded ones; the byte budget outranks preservation.',
     '- Let the signal determine depth and number of bullets; there is no target count.',
     "- Keep the user's language; do not translate.",
+    '- Preserve exact key strings verbatim (paths, commands, identifiers, quoted user phrasing) so the summary stays searchable as an index for later literal retrieval over the rollouts.',
     `- Keep the summary within ${SUMMARY_TARGET_BYTES} UTF-8 bytes (hard limit ${SUMMARY_MAX_BYTES}); merge or drop the least durable items first.`,
     '- If the current summary already reflects all new evidence, output exactly NO_CHANGES and nothing else.',
   ].join('\n')

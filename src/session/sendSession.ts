@@ -142,9 +142,9 @@ export function registerSessionSendTool(ctx: Context): () => void {
       required: ['message'],
       additionalProperties: false,
       properties: {
-        session_id: { type: 'string' },
-        title: { type: 'string' },
-        message: { type: 'string' },
+        session_id: { type: 'string', description: 'Target top-level session id in the caller\'s workspace. Provide this or title, not both.' },
+        title: { type: 'string', description: 'Target session by exact title (case-insensitive fallback). Provide this or session_id, not both.' },
+        message: { type: 'string', description: 'Message text to deliver. Required, non-blank.' },
       },
     },
     output: {

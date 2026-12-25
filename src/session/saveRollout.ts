@@ -230,6 +230,7 @@ async function selectTarget(
       .filter((name) => name.startsWith(prefix) && name.endsWith(suffix))
       .filter((name) => slugPattern.test(name.slice(prefix.length, name.length - suffix.length)))
       .sort();
+    const readErrors: Error[] = [];
     for (const candidate of candidates) {
       let handle: Awaited<ReturnType<typeof open>> | undefined;
       try {
@@ -244,11 +245,20 @@ async function selectTarget(
         ) {
           return { name: candidate, exists: true };
         }
-      } catch {
-        // try the next candidate
+      } catch (error) {
+        // A marker mismatch is a content verdict (fall through to the next
+        // candidate / canonical name), but an open/read failure is not: if no
+        // candidate could be inspected, abort instead of silently writing a
+        // second rollout beside the existing legacy one.
+        readErrors.push(error instanceof Error ? error : new Error(String(error)));
       } finally {
         await handle?.close().catch(() => {});
       }
+    }
+    if (readErrors.length > 0) {
+      throw new Error(
+        `rollout: failed to inspect legacy rollout candidate(s) for ${id}: ${readErrors[0]?.message ?? String(readErrors[0])}`,
+      );
     }
   }
   return { name: canonical, exists: false };

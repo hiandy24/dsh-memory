@@ -374,6 +374,7 @@ test('a note alone forces one merge even without changed rollouts', async () => 
   assert.equal(calls.length, 1)
   assert.match(userTextOf(calls[0]), /<user-note>\n记住：用中文\n<\/user-note>/)
   assert.match(calls[0].system, /A user note is authoritative/)
+  assert.match(calls[0].system, /Preserve exact key strings verbatim/)
   assert.ok((await readSummary(storeFor(cwd))).includes('用中文'))
   assert.equal(result.changed, 0)
 })

@@ -270,3 +270,24 @@ test('bad records, mismatched identity and missing cwd are reported with nonzero
   assert.equal(existsSync(join(base, 'relative.elsewhere')), false);
   assert.equal((await rolloutFiles(cwd)).length, 1);
 });
+
+test('explicit null delegationDepth is an invalid header, not a missing depth', async (t) => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-backfill-null-depth-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const home = join(base, 'home');
+  const root = join(home, 'sessions');
+  const cwd = join(base, 'proj');
+  await mkdir(cwd, { recursive: true });
+  await writeRegistry(home, validRegistry([]));
+  await writeSession(root, '--proj--', 'null-depth', {
+    type: 'session', version: 4, id: 'null-depth', cwd, createdAt: CREATED, delegationDepth: null, isSeeded: false,
+  }, eventsFor('q'));
+  const res = runCli(['--root', root], { DSH_HOME: home });
+  assert.notEqual(res.status, 0);
+  const report = JSON.parse(res.stdout);
+  assert.equal(report.written, 0);
+  assert.equal(report.failed, 1);
+  assert.equal(report.failures[0].sessionId, 'null-depth');
+  assert.match(report.failures[0].error, /invalid or mismatched v4 session header/);
+  assert.equal((await rolloutFiles(cwd)).length, 0);
+});

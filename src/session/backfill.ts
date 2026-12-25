@@ -69,7 +69,9 @@ export async function backfillRollouts(options: BackfillOptions): Promise<Backfi
         const lines = options.decode(artifact).split('\n');
         if (lines[lines.length - 1] === '') lines.pop();
         const header = JSON.parse(lines[0]) as Record<string, any>;
-        const depth = header.delegationDepth ?? 0;
+        // Only a missing field defaults to 0; an explicit null (or any other
+        // non-number) is an invalid header, not a top-level session.
+        const depth = header.delegationDepth === undefined ? 0 : header.delegationDepth;
         if (
           header.type !== 'session' ||
           header.version !== 4 ||

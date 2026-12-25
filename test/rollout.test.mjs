@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -205,4 +205,24 @@ test('fences grow past backticks in content and empty user lines render as >', (
   assert.ok(md.includes('````json\nnot json ```code```\n````'));
   assert.ok(md.includes('````\nhas ```fence``` inside\n````'));
   assert.ok(md.endsWith('\n') && !md.endsWith('\n\n'));
+});
+
+test('unreadable legacy candidate aborts instead of writing a duplicate canonical rollout', async (t) => {
+  if (process.platform === 'win32') return;
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-legacy-unreadable-'));
+  const id = 'session-12345678-1234-1234-1234-1234567890ab';
+  const dir = join(cwd, '.dsh', 'rollouts');
+  await mkdir(dir, { recursive: true });
+  const stamp = rolloutFileName(CREATED, id).slice(0, '20261124T072631Z'.length);
+  const legacyName = `${stamp}-原始标题-${id}.md`;
+  const marker = `<!-- session: ${id} · cwd: ${cwd} · tool calls: 1 · exported by dsh-session-tools -->`;
+  await writeFile(join(dir, legacyName), `# 标题\n\n${marker}\n\nold\n`, 'utf8');
+  await chmod(join(dir, legacyName), 0o000);
+  t.after(async () => {
+    await chmod(join(dir, legacyName), 0o600).catch(() => {});
+    await rm(cwd, { recursive: true, force: true });
+  });
+  const rendered = renderSessionFromEvents(basicEvents('新标题'), { id, createdAt: CREATED, cwd });
+  await assert.rejects(writeRollout(rendered), /failed to inspect legacy rollout candidate/);
+  assert.deepEqual(await readdir(dir), [legacyName], 'no canonical duplicate was written');
 });
