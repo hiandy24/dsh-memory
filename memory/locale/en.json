@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Project memory",
-    "description": "Merges changed session rollouts into one short per-project summary, injects it into new conversations, and exposes the memory_distill tool."
+    "description": "Merges changed session rollouts into one short per-project summary and injects it into new conversations. Requires llm and workspaceRegistry services in the profile."
   }
 }
