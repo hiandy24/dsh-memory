@@ -67,7 +67,7 @@ export function createDistillTool(ctx: Context, deps: ToolDeps): ToolDefinition 
     timeoutMs: 30_000,
     async execute(raw: unknown, exec) {
       const args = parseArgs(raw)
-      const header = exec.agent?.session.header
+      const header = exec.agent?.session?.header
       if (!header || header.cwd === undefined || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0) {
         throw new Error('memory_distill requires a top-level session with a working directory.')
       }

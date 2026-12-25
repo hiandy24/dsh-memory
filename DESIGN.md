@@ -7,7 +7,8 @@
 
 ## 1. 目标
 
-一个 host-only DSH 插件包 `dsh-memory`（v1.0.0，仓库根即包目录），内部两个部分共用一个入口：
+一个 host-only DSH 插件包 `@hiandy24/dsh-memory`（仓库根即包目录；作用域包名是
+子路径插件解析的要求），内部两个部分是同包双入口：
 
 1. **会话工具部分**（原 dsh-session-tools 0.6.0）：模型工具 `session_list` / `session_transcript_read` /
    `session_send` + 每回合自动维护可读 Markdown rollout + 归档同步 + 历史回填 CLI。
@@ -51,12 +52,14 @@ detached、不 await，注入读磁盘旧摘要）；无时间窗筛选（未归
 dsh-plugins/             （包 dsh-memory 本身）
 ├── DESIGN.md            （本文）
 ├── README.md / REQUIREMENTS.md（记忆部分非目标）/ LICENSE
-├── src/index.ts         （合并入口：resolveRoute + 单 effect 注册 4 工具与维护器）
+├── src/index.ts         （根入口：会话工具与维护器，inject tools+sessionQuery）
+├── src/memory-entry.ts  （./memory 子入口：注入/sweep/memory_distill，inject 四服务）
 ├── src/session/         {listSessions,readSession,sendSession,saveRollout,
 │                        rolloutWriter,backfill,archiveRollouts}.ts
 ├── src/memory/          {inject,llm,prompt,rollout,run,security,store,tool}.ts
-├── scripts/backfill-rollouts.mjs, test/*.test.mjs（8 文件/100 测试）
-└── locale/, icon.svg, build.mjs, tsconfig*.json, cordis.patch.yml（单行 insert dsh-memory）
+├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/110 测试）
+└── locale/, memory/{locale,icon.svg}, icon.svg, build.mjs, tsconfig*.json,
+    cordis.patch.yml（两行注册 + preset-standard persona 覆盖）
 ```
 
 共同约定：`type: module`；build = esbuild（bundle、external 全部 npm 包、
@@ -70,7 +73,8 @@ ESM、node22 target、sourcemap、非 watch 时 minify）+ tsc 声明（`lib/typ
 
 `npm run check` 全绿后，用 `plugin_manager install_bundle` 安装本目录
 （等价 `dsh plugin --profile web add <abs path>`），profile 出现
-`"dsh-memory": "link:…"` 及对应 bundle（一行 `id: dsh-memory`）。
+`"@hiandy24/dsh-memory": "link:…"` 及对应 bundle（两行注册，
+`dsh-memory-session-tools` 与 `dsh-memory`，外加 persona 覆盖）。
 重启或 HMR 重载后生效；重启前征得用户同意。
 
 ## 6. 验收

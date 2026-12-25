@@ -73,8 +73,16 @@ function originOf(cwd: string): string | undefined {
 
 export function projectKey(cwd: string): string {
   const base = resolve(cwd)
-  return shortHash(originOf(base) ?? base)
+  const cached = projectKeyCache.get(base)
+  if (cached !== undefined) return cached
+  const key = shortHash(originOf(base) ?? base)
+  projectKeyCache.set(base, key)
+  return key
 }
+
+// originOf shells out to git synchronously; cache per resolved cwd so repeated
+// storeFor() calls on the sweep/injection paths do not block the event loop.
+const projectKeyCache = new Map<string, string>()
 
 export function storeFor(cwd: string): MemoryStore {
   const key = projectKey(cwd)
@@ -115,8 +123,11 @@ async function writeAtomic(path: string, content: string): Promise<void> {
   const handle = await open(temporary, 'wx', 0o600)
   try {
     await handle.writeFile(content, 'utf8')
+  } catch (err) {
+    await rm(temporary, { force: true }).catch(() => {})
+    throw err
   } finally {
-    await handle.close()
+    await handle.close().catch(() => {})
   }
   try {
     await rename(temporary, path)

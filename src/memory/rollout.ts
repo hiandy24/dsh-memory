@@ -42,6 +42,17 @@ function visibleText(body: string): string {
   let fence: string | undefined
   for (const line of body.split('\n')) {
     if (folded) {
+      // Fence tracking must continue inside folds: a </details> line inside
+      // a fenced tool result is content, not the fold's closing tag.
+      if (fence !== undefined) {
+        if (line.trimStart().startsWith(fence)) fence = undefined
+        continue
+      }
+      const foldedFence = FENCE.exec(line)
+      if (foldedFence) {
+        fence = foldedFence[1] as string
+        continue
+      }
       if (line === '</details>') folded = false
       continue
     }
@@ -165,6 +176,6 @@ export async function readEvidence(candidate: RolloutCandidate): Promise<Rollout
     const text = sanitizeProtocolText(redactSecrets(composeEvidence(visibleText(body))))
     return { text, hash: sha256Hex(text), mtimeMs: before.mtimeMs }
   } finally {
-    await handle.close()
+    await handle.close().catch(() => {})
   }
 }

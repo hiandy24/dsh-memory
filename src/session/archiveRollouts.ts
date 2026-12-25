@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { mkdir, open, readdir, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Context, Logger } from '@deepseek-ai/cordis';
@@ -22,8 +23,8 @@ async function readHeader(path: string): Promise<{ sessionId: string; cwd: strin
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
     handle = await open(path, 'r');
-    const buffer = Buffer.alloc(512);
-    const { bytesRead } = await handle.read(buffer, 0, 512, 0);
+    const buffer = Buffer.alloc(8192);
+    const { bytesRead } = await handle.read(buffer, 0, 8192, 0);
     const text = buffer.subarray(0, bytesRead).toString('utf8');
     for (const line of text.split('\n')) {
       const match = MARKER.exec(line);
@@ -32,8 +33,9 @@ async function readHeader(path: string): Promise<{ sessionId: string; cwd: strin
       }
     }
     return undefined;
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
   } finally {
     await handle?.close().catch(() => {});
   }
@@ -66,7 +68,14 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
   let failed = 0;
 
   for (const name of await rolloutNames(activeDir)) {
-    const header = await readHeader(join(activeDir, name));
+    let header: Awaited<ReturnType<typeof readHeader>>;
+    try {
+      header = await readHeader(join(activeDir, name));
+    } catch (error) {
+      logger.warn('rollout %s failed for %s: %s', 'archive', name, errorMessage(error));
+      failed++;
+      continue;
+    }
     if (!header || header.cwd !== cwd || !archivedIds.has(header.sessionId)) continue;
     try {
       await move(join(activeDir, name), join(archivedDir, name));
@@ -77,8 +86,18 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
     }
   }
   for (const name of await rolloutNames(archivedDir)) {
-    const header = await readHeader(join(archivedDir, name));
+    let header: Awaited<ReturnType<typeof readHeader>>;
+    try {
+      header = await readHeader(join(archivedDir, name));
+    } catch (error) {
+      logger.warn('rollout %s failed for %s: %s', 'restore', name, errorMessage(error));
+      failed++;
+      continue;
+    }
     if (!header || header.cwd !== cwd || archivedIds.has(header.sessionId)) continue;
+    // A same-name file already in the active dir is newer (the writer
+    // rewrote it while archived); never overwrite it with the old copy.
+    if (existsSync(join(activeDir, name))) continue;
     try {
       await move(join(archivedDir, name), join(activeDir, name));
       restored++;
@@ -109,11 +128,22 @@ function readArchivedIds(ctx: Context): Set<string> | undefined {
 }
 
 export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => void {
+  const tails = new Map<string, Promise<void>>();
   const reconcile = (cwd: string): void => {
-    const archivedIds = readArchivedIds(ctx);
-    if (archivedIds === undefined) return;
-    void reconcileRolloutArchives({ cwd, archivedIds, logger }).catch((error: unknown) => {
-      logger.warn('rollout archive sync failed for %s: %s', cwd, errorMessage(error));
+    const previous = tails.get(cwd) ?? Promise.resolve();
+    const current = previous
+      .then(async () => {
+        const archivedIds = readArchivedIds(ctx);
+        if (archivedIds === undefined) return;
+        await reconcileRolloutArchives({ cwd, archivedIds, logger });
+      })
+      .catch((error: unknown) => {
+        logger.warn('rollout archive sync failed for %s: %s', cwd, errorMessage(error));
+      })
+      .then(() => undefined);
+    tails.set(cwd, current);
+    void current.then(() => {
+      if (tails.get(cwd) === current) tails.delete(cwd);
     });
   };
 

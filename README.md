@@ -1,6 +1,6 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.3.2，npm 包名 `@hiandy24/dsh-memory`），合并了两部分能力，行为与合并前的
+一个 DSH host-only 插件包（v1.3.3，npm 包名 `@hiandy24/dsh-memory`），合并了两部分能力，行为与合并前的
 `dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致；安装本包同时会把随附的
 charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
 `preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）。
@@ -66,8 +66,8 @@ profile 满足对应服务，再装、再验证：
 
 | 入口 | 提供的能力 | 需要的宿主服务 |
 |---|---|---|
-| `dsh-memory`（根入口） | `session_list` / `session_transcript_read` / `session_send`、rollout 写入与归档同步 | `tools`、`sessionQuery` |
-| `dsh-memory/memory`（子路径入口） | 记忆注入、后台合并、`memory_distill` | `tools`、`llm`、`sessionQuery`、`workspaceRegistry` |
+| `dsh-memory-session-tools`（行 id；根入口 `@hiandy24/dsh-memory`） | `session_list` / `session_transcript_read` / `session_send`、rollout 写入与归档同步 | `tools`、`sessionQuery` |
+| `dsh-memory`（行 id；子路径入口 `@hiandy24/dsh-memory/memory`） | 记忆注入、后台合并、`memory_distill` | `tools`、`llm`、`sessionQuery`、`workspaceRegistry` |
 
 - 标准的 web / base profile 两组服务齐备，可直接安装。
 - 若缺 `llm`（提供模型路由的 bundle 没启用或 provider 没配凭据）或缺

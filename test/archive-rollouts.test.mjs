@@ -122,3 +122,16 @@ test('a throwing workspaceRegistry getter is treated as unavailable (rc4)', asyn
   assert.ok(!existsSync(join(archived, 'a.md')));
   dispose();
 });
+
+test('restore never overwrites a newer same-name rollout in the active dir', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  const name = 's.md';
+  await writeFile(join(archived, name), rolloutBody('session-a', cwd).replace('body', 'old archived body'), 'utf8');
+  await writeFile(join(active, name), rolloutBody('session-a', cwd).replace('body', 'new active body'), 'utf8');
+  const result = await reconcileRolloutArchives({ cwd, archivedIds: new Set(), logger: makeLogger() });
+  assert.deepEqual(result, { archived: 0, restored: 0, failed: 0 });
+  assert.match(await readFile(join(active, name), 'utf8'), /new active body/);
+  assert.match(await readFile(join(archived, name), 'utf8'), /old archived body/);
+});

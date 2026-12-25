@@ -650,3 +650,45 @@ test('memory subpath entry declares its full service requirements', async () => 
   assert.equal(entry.name, 'dsh-memory')
   assert.deepEqual(entry.inject, ['tools', 'llm', 'sessionQuery', 'workspaceRegistry'])
 })
+
+test('evidence ignores a closing details tag inside a fenced tool result', async () => {
+  const cwd = await project()
+  const body = [
+    '> real ask',
+    '<details><summary>1 previous message</summary>',
+    '',
+    '```text',
+    '</details>',
+    '> not a user message',
+    '```',
+    '',
+    '</details>',
+    '',
+    'the conclusion',
+  ].join('\n')
+  await putRollout(cwd, 'session-fence', body)
+  const evidence = await readEvidence({ sessionId: 'session-fence', cwd, createdAt })
+  assert.match(evidence.text, /real ask/)
+  assert.ok(!evidence.text.includes('not a user message'))
+  assert.match(evidence.text, /the conclusion/)
+})
+
+test('explicit provider/model config overrides the agent default route', async () => {
+  await useHome()
+  const cwd = await project()
+  const reply = '# Project Memory Summary\n\n## User Preferences\n- 显式路由\n'
+  const { ctx, tools, calls } = fakeContext([session('session-a', cwd)], { reply })
+  apply(ctx, { provider: 'explicit-provider', model: 'explicit-model' })
+  const tool = tools.find((t) => t.name === 'memory_distill')
+  const exec = { agent: { session: { header: session('session-a', cwd) } } }
+  await tool.execute({ note: '记住：显式路由' }, exec)
+  const store = storeFor(cwd)
+  let summary = ''
+  for (let i = 0; i < 40 && !summary.includes('显式路由'); i++) {
+    summary = await readSummary(store)
+    if (!summary.includes('显式路由')) await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  assert.ok(summary.includes('显式路由'))
+  assert.equal(calls[0]?.provider, 'explicit-provider')
+  assert.equal(calls[0]?.model, 'explicit-model')
+})

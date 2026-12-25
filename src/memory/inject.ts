@@ -47,6 +47,7 @@ function snapshotVisible(session: Session): boolean {
 export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: MemorySweep): () => void {
   const injected = new Set<string>()
   const settled = new Set<string>()
+  const failedReads = new Set<string>()
   const snapshots = new Map<string, string>()
   let disposed = false
 
@@ -85,7 +86,19 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
       if (injected.has(sessionId)) return decision
       let content = snapshots.get(sessionId)
       if (content === undefined) {
-        content = await readSummary(storeFor(cwd))
+        if (failedReads.has(sessionId)) {
+          content = ''
+        } else {
+          try {
+            content = await readSummary(storeFor(cwd))
+          } catch (error) {
+            // Warn once and freeze as empty for this conversation instead of
+            // retrying the read (and warning) on every following step.
+            failedReads.add(sessionId)
+            logger.warn('dsh-memory injection skipped: %s', error instanceof Error ? error.message : String(error))
+            content = ''
+          }
+        }
         if (disposed || payload.signal.aborted) return decision
         snapshots.set(sessionId, content)
       }
@@ -103,6 +116,7 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
     const sessionId = String(session.id)
     injected.delete(sessionId)
     settled.delete(sessionId)
+    failedReads.delete(sessionId)
     snapshots.delete(sessionId)
   })
 
@@ -113,6 +127,7 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
     disposeEvent()
     injected.clear()
     settled.clear()
+    failedReads.clear()
     snapshots.clear()
   }
 }

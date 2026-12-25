@@ -282,7 +282,7 @@ export async function writeRollout(
     try {
       await handle.writeFile(text, 'utf8');
     } finally {
-      await handle.close();
+      await handle.close().catch(() => {});
     }
     await rename(tmp, path);
   } catch (error) {
