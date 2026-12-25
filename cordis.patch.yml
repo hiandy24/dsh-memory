@@ -4,9 +4,9 @@
 # installed @deepseek-ai/dsh-web-app presets); only the persona prefix differs.
 - insert:
     - id: dsh-memory-session-tools
-      name: dsh-memory
+      name: '@hiandy24/dsh-memory'
     - id: dsh-memory
-      name: dsh-memory/memory
+      name: '@hiandy24/dsh-memory/memory'
 - id: preset-standard
   name: '@deepseek-ai/dsh-agent-preset'
   config:
