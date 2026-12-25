@@ -57,7 +57,7 @@ dsh-plugins/             （包 dsh-memory 本身）
 ├── src/session/         {listSessions,readSession,sendSession,saveRollout,
 │                        rolloutWriter,backfill,archiveRollouts}.ts
 ├── src/memory/          {inject,llm,prompt,rollout,run,security,store,tool}.ts
-├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/110 测试）
+├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/111 测试）
 └── locale/, memory/{locale,icon.svg}, icon.svg, build.mjs, tsconfig*.json,
     cordis.patch.yml（两行注册 + preset-standard persona 覆盖）
 ```

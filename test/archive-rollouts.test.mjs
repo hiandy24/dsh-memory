@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -134,4 +134,22 @@ test('restore never overwrites a newer same-name rollout in the active dir', asy
   assert.deepEqual(result, { archived: 0, restored: 0, failed: 0 });
   assert.match(await readFile(join(active, name), 'utf8'), /new active body/);
   assert.match(await readFile(join(archived, name), 'utf8'), /old archived body/);
+});
+
+test('unreadable rollout headers count as failed instead of being silently skipped', async (t) => {
+  if (process.platform === 'win32') return;
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-'));
+  const { active } = await seed(cwd);
+  const file = join(active, 'locked.md');
+  await writeFile(file, rolloutBody('session-a', cwd), 'utf8');
+  await chmod(file, 0o000);
+  t.after(async () => {
+    await chmod(file, 0o600).catch(() => {});
+    await rm(cwd, { recursive: true, force: true });
+  });
+  const logger = makeLogger();
+  const result = await reconcileRolloutArchives({ cwd, archivedIds: new Set(['session-a']), logger });
+  assert.deepEqual(result, { archived: 0, restored: 0, failed: 1 });
+  assert.ok(existsSync(file), 'unreadable file is left in place');
+  assert.ok(logger.logs.some(([level]) => level === 'warn'));
 });

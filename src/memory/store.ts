@@ -75,7 +75,12 @@ export function projectKey(cwd: string): string {
   const base = resolve(cwd)
   const cached = projectKeyCache.get(base)
   if (cached !== undefined) return cached
-  const key = shortHash(originOf(base) ?? base)
+  const origin = originOf(base)
+  // A failed origin lookup (no git, timeout, ...) falls back to the path hash
+  // without caching it: a transient failure must not pin the fallback key for
+  // the whole process lifetime while other processes use the origin key.
+  if (origin === undefined) return shortHash(base)
+  const key = shortHash(origin)
   projectKeyCache.set(base, key)
   return key
 }
