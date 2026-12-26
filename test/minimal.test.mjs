@@ -726,3 +726,19 @@ test('a fresh instance adopts an already-visible snapshot instead of duplicating
   assert.equal(again.messages[1].content[0].text, buildMemoryBlock(frozen))
   dispose()
 })
+
+test('run locks are shared across module instances (plugin reload safety)', async () => {
+  await useHome()
+  const cwd = await project()
+  await putRollout(cwd, 'session-a', '> hello\n\nthe conclusion\n')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)])
+  // A second module instance simulates a plugin reload re-importing run.ts:
+  // without the globalThis-shared lock map both sweeps would call the model.
+  const second = await import('../src/memory/run.ts?reloaded-instance')
+  const [first,other] = await Promise.all([
+    updateMemory(runInput(ctx, cwd)),
+    second.updateMemory(runInput(ctx, cwd)),
+  ])
+  assert.equal(calls.length, 1)
+  assert.deepEqual([first.changed, other.changed].sort(), [0, 1])
+})

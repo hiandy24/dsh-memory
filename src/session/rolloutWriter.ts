@@ -6,7 +6,12 @@ export interface RolloutWriterDependencies {
 }
 
 export function registerRolloutWriter(ctx: Context, { logger }: RolloutWriterDependencies): () => void {
-  const tails = new Map<string, Promise<void>>();
+  // Reload-safe serialization (see run.ts): share the tails through
+  // globalThis so a reloaded writer still queues behind the previous
+  // instance's in-flight write for the same session.
+  const tailsKey = Symbol.for('@hiandy24/dsh-memory:rollout-writer-tails');
+  const tails = ((globalThis as unknown as Record<symbol, Map<string, Promise<void>>>)[tailsKey] ??=
+    new Map<string, Promise<void>>());
   return ctx.on('session/event', (session, event) => {
     if (event.type !== 'turn/end') return;
     const header = session.header;

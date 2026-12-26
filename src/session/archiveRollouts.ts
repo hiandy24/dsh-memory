@@ -128,7 +128,11 @@ function readArchivedIds(ctx: Context): Set<string> | undefined {
 }
 
 export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => void {
-  const tails = new Map<string, Promise<void>>();
+  // Reload-safe serialization (see run.ts): share tails through globalThis
+  // so a reloaded sync still queues behind the previous instance per cwd.
+  const tailsKey = Symbol.for('@hiandy24/dsh-memory:archive-tails');
+  const tails = ((globalThis as unknown as Record<symbol, Map<string, Promise<void>>>)[tailsKey] ??=
+    new Map<string, Promise<void>>());
   const reconcile = (cwd: string): void => {
     const previous = tails.get(cwd) ?? Promise.resolve();
     const current = previous

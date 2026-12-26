@@ -171,7 +171,13 @@ async function runOnce(input: RunInput): Promise<RunResult> {
   return { summaryBytes: memoryBytes(output), changed: selected.length, skipped, noChange: false }
 }
 
-const locks = new Map<string, Promise<unknown>>()
+// Reload-safe: a plugin reload re-imports this module with a fresh locks map,
+// which would let a new sweep run concurrently with a still in-flight sweep
+// from the previous instance and interleave summary/state publishes. Sharing
+// the map through globalThis (process lifetime) keeps serialization intact.
+const RUN_LOCKS = Symbol.for('@hiandy24/dsh-memory:run-locks')
+const locks = ((globalThis as unknown as Record<symbol, Map<string, Promise<unknown>>>)[RUN_LOCKS] ??=
+  new Map<string, Promise<unknown>>())
 
 export function updateMemory(input: RunInput): Promise<RunResult> {
   const key = storeFor(input.cwd).key
