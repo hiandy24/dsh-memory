@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { apply } from '../src/memory-entry.ts'
-import { registerMemoryInjection } from '../src/memory/inject.ts'
+import { buildMemoryBlock, registerMemoryInjection } from '../src/memory/inject.ts'
 import { readEvidence } from '../src/memory/rollout.ts'
 import { updateMemory } from '../src/memory/run.ts'
 import { readState, readSummary, storeFor } from '../src/memory/store.ts'
@@ -602,6 +602,7 @@ test('a detached sweep starts once per conversation, before injection', async ()
   assert.deepEqual(sweeps, [cwd])
 
   handlers.get('session/event')(agent.session, { type: 'compaction/end', data: {} })
+  visible.length = 0 // a real compaction also removes the snapshot from the derived surface
   const afterCompaction = await handler(preStep(agent, 1, 3), nextWithUser)
   assert.equal(afterCompaction.messages.length, 2)
   await tick()
@@ -691,4 +692,37 @@ test('explicit provider/model config overrides the agent default route', async (
   assert.ok(summary.includes('显式路由'))
   assert.equal(calls[0]?.provider, 'explicit-provider')
   assert.equal(calls[0]?.model, 'explicit-model')
+})
+
+test('a fresh instance adopts an already-visible snapshot instead of duplicating it', async () => {
+  await useHome()
+  const cwd = await project()
+  const frozen = '# Project Memory Summary\n\n## User Preferences\n- 用中文回答\n'
+  await writeSummaryFile(cwd, frozen)
+  const { ctx, handlers } = injectHarness()
+  const dispose = registerMemoryInjection(ctx, logger)
+  const handler = handlers.get('agent/pre-step')
+
+  // Simulate a previous instance (before reload/restart) already injecting:
+  // the snapshot message is present in the derived surface.
+  const existing = {
+    id: 'earlier-snapshot',
+    role: 'user',
+    content: [{ type: 'text', text: buildMemoryBlock(frozen) }],
+    source: { kind: 'plugin:dsh-memory', form: 'snapshot' },
+  }
+  const visible = [existing]
+  const agent = injectAgent(cwd, visible)
+  const first = await handler(preStep(agent, 1), nextWithUser)
+  assert.equal(first.messages.length, 1, 'no duplicate snapshot appended')
+
+  // After a compaction clears visibility, the adopted frozen text is reused
+  // even though the file on disk has since changed.
+  await writeSummaryFile(cwd, '# Project Memory Summary\n\n## User Preferences\n- 用英文回答\n')
+  visible.length = 0
+  handlers.get('session/event')(agent.session, { type: 'compaction/end', data: {} })
+  const again = await handler(preStep(agent, 2), nextWithUser)
+  assert.equal(again.messages.length, 2)
+  assert.equal(again.messages[1].content[0].text, buildMemoryBlock(frozen))
+  dispose()
 })

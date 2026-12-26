@@ -84,6 +84,29 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
         })
       }
       if (injected.has(sessionId)) return decision
+      // A fresh instance (plugin reload, host restart, or a fork inheriting
+      // the surface) has empty bookkeeping even when an earlier snapshot is
+      // already visible. Adopt it instead of appending a duplicate.
+      if (snapshotVisible(payload.agent.session)) {
+        injected.add(sessionId)
+        settled.add(sessionId)
+        if (!snapshots.has(sessionId)) {
+          const visible = payload.agent.session.deriveMessages().find((m) => {
+            const source = m.source as { kind?: unknown; form?: unknown }
+            return source.kind === 'plugin:dsh-memory' && source.form === 'snapshot'
+          })
+          const block = visible?.content
+            .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+            .map((b) => b.text)
+            .join('')
+          const open = block?.indexOf('<memory-summary>\n')
+          const close = block?.indexOf('\n</memory-summary>')
+          if (block !== undefined && open !== undefined && open >= 0 && close !== undefined && close > open) {
+            snapshots.set(sessionId, block.slice(open + '<memory-summary>\n'.length, close))
+          }
+        }
+        return decision
+      }
       let content = snapshots.get(sessionId)
       if (content === undefined) {
         if (failedReads.has(sessionId)) {
