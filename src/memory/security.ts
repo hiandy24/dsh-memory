@@ -18,3 +18,8 @@ export function sanitizeProtocolText(text: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }
+
+/** Sanitize invisible/protocol text before redaction so split tokens still match secret patterns. */
+export function sanitizeAndRedact(text: string): string {
+  return redactSecrets(sanitizeProtocolText(text))
+}

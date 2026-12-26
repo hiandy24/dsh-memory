@@ -1,10 +1,12 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { SessionRecord } from '@deepseek-ai/dsh-session-query';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { untilAborted } from './abort.ts';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
 const MAX_TITLE_CHARS = 120;
+const ALLOWED_ARGUMENTS = new Set(['cwd', 'include_subagents', 'include_titles', 'limit', 'offset']);
 
 export function isTopLevel(record: SessionRecord): boolean {
   return record.header.origin !== 'subagent' && (record.header.delegationDepth ?? 0) === 0;
@@ -13,16 +15,26 @@ export function isTopLevel(record: SessionRecord): boolean {
 function clip(text: string, max: number): string {
   const normalized = text.replace(/\r\n/g, '\n').trim();
   if (normalized.length <= max) return normalized;
-  return normalized.slice(0, max - 1) + '…';
+  let kept = '';
+  let previous = '';
+  let count = 0;
+  for (const character of normalized) {
+    count++;
+    if (count > max) return previous + '…';
+    previous = kept;
+    kept += character;
+  }
+  return normalized;
 }
 
 export async function resolveTitles(
   ctx: Context,
   records: readonly SessionRecord[],
+  signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   const titles = new Map<string, string>();
   if (records.length === 0) return titles;
-  const observations = await ctx.sessionQuery.readTitleSnapshots(records.map((record) => record.header.id));
+  const observations = await ctx.sessionQuery.readTitleSnapshots(records.map((record) => record.header.id), signal);
   for (const observation of observations) {
     if (observation.status !== 'fulfilled') continue;
     const title = observation.value.title?.title;
@@ -47,6 +59,10 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function parseArgs(raw: unknown): SessionListArgs {
   if (!isPlainObject(raw)) {
     throw new Error('Invalid arguments: expected an object.');
+  }
+  const unknown = Object.keys(raw).filter((key) => !ALLOWED_ARGUMENTS.has(key)).sort();
+  if (unknown.length > 0) {
+    throw new Error(`session_list: unknown argument(s): ${unknown.join(', ')}`);
   }
   let cwd: string | undefined;
   if (raw.cwd !== undefined) {
@@ -157,6 +173,7 @@ export function registerSessionListTool(ctx: Context): () => void {
       },
       additionalProperties: false,
     },
+    host: 'independent',
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args: unknown, value: unknown) => [{ type: 'text', text: renderSessionList(value as SessionListValue) }],
@@ -168,7 +185,7 @@ export function registerSessionListTool(ctx: Context): () => void {
       if (exec.signal.aborted) {
         throw new Error('The listing was cancelled.');
       }
-      const records = await ctx.sessionQuery.listSessions();
+      const records = await untilAborted(ctx.sessionQuery.listSessions(exec.signal), exec.signal, 'The listing was cancelled.');
       if (exec.signal.aborted) {
         throw new Error('The listing was cancelled.');
       }
@@ -183,7 +200,9 @@ export function registerSessionListTool(ctx: Context): () => void {
         return String(left.header.id).localeCompare(String(right.header.id));
       });
       const page = filtered.slice(args.offset, args.offset + args.limit);
-      const titles = args.includeTitles ? await resolveTitles(ctx, page) : new Map<string, string>();
+      const titles = args.includeTitles
+        ? await untilAborted(resolveTitles(ctx, page, exec.signal), exec.signal, 'The listing was cancelled.')
+        : new Map<string, string>();
       const sessions: SessionListEntry[] = page.map((record) => {
         const entry: SessionListEntry = {
           sessionId: String(record.header.id),

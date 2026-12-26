@@ -1,7 +1,7 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.3.7，npm 包名 `@hiandy24/dsh-memory`），合并了两部分能力，行为与合并前的
-`dsh-session-tools` 0.6.0、`dsh-memory` 0.4.0 一致；安装本包同时会把随附的
+一个 DSH host-only 插件包（v1.3.8，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
+两部分能力；安装本包同时会把随附的
 charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
 `preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）。
 
@@ -27,15 +27,18 @@ DSH 自带的会话检索是整词/短语匹配（SQLite FTS5，`unicode61` 分�
 
 **会话工具与 rollout 维护**
 - `session_list` — 列出逻辑会话（live + persisted），新在前，可选标题。
-- `session_transcript_read` — 有界窗口读取、关键字检索或 turn 级 outline，投影自完整原始
-  Session log（含 fork 继承与 compaction 掩蔽历史）。
+- `session_transcript_read` — 有界窗口读取、关键字检索或 turn 级 outline，投影自原始
+  Session log 的 append-origin 内容（含 fork 继承与 compaction 前历史，不重复展示
+  surface replacement 副本）。
 - `session_send` — 向调用方工作区内的另一个顶层会话投递 steering 消息（按 id 或精确标题）。
-- **Rollout writer**：每个已提交 `turn/end` 后，把该顶层会话渲染为可读 Markdown 写入
-  `<cwd>/.dsh/rollouts/`。
+- **Rollout writer**：每个已提交 `turn/end` 后（以及回合已结束时的标题变更后），把该顶层会话
+  渲染为可读 Markdown 写入 `<cwd>/.dsh/rollouts/`。
 - **Archive sync**：按 workspace 归档集在 `.dsh/rollouts/` 与 `.dsh/rollouts-archived/`
-  之间移动 rollout 文件（只移不删）。
-- **Backfill CLI**：`node scripts/backfill-rollouts.mjs [--root <sessionsRoot>]
-  [--workspace-registry <workspace.json>]` 离线回填历史会话 rollout。
+  之间移动 rollout 文件（只移不删）；启动、回合结束以及归档/取消归档事件都会触发同步。
+- **Backfill CLI**（在已安装的包目录运行）：`node lib/backfill-rollouts.js [--root <sessionsRoot>]
+  [--workspace-registry <workspace.json>]` 离线回填历史会话 rollout（当前仅支持 v4
+  会话日志，旧格式会记入 `failures`）。源码 checkout 中可先用 `npm run build` 生成
+  `lib/`，或运行同样逻辑的 `node scripts/backfill-rollouts.mjs`。
 
 **项目记忆**
 - 消费上游 rollout Markdown，把变化的会话合并成一份项目摘要（目标 10 KB，
@@ -53,11 +56,12 @@ Rollout Markdown 可能含敏感工具参数/结果——不要提交 rollout �
 
 ```bash
 npm install
-npm run check   # typecheck + node --test + build（esbuild bundle + tsc declarations）
+npm run check   # typecheck + build（esbuild bundle + tsc declarations）+ node --test
 ```
 
-需要 Node ≥ 22.19.0（测试与 CLI 通过 Node 原生 TypeScript type-stripping 直接 import
-`src/*.ts`）。
+需要 Node ≥ 22.19.0。源码测试与源码 CLI 通过 Node 原生 TypeScript type-stripping
+直接 import `src/*.ts`；安装包内的 `lib/backfill-rollouts.js` 是构建后的纯 JS，
+不依赖 type stripping，也不依赖外部 `zstd` 命令。
 
 ## 安装前置条件（供执行安装的 agent 先核）
 
@@ -66,20 +70,32 @@ profile 满足对应服务，再装、再验证：
 
 | 入口 | 提供的能力 | 需要的宿主服务 |
 |---|---|---|
-| `dsh-memory-session-tools`（行 id；根入口 `@hiandy24/dsh-memory`） | `session_list` / `session_transcript_read` / `session_send`、rollout 写入与归档同步 | `tools`、`sessionQuery` |
+| `dsh-memory-session-tools`（行 id；根入口 `@hiandy24/dsh-memory`） | `session_list` / `session_transcript_read` / `session_send`、rollout 写入与归档同步 | `tools`、`sessionQuery`；`session_send` 另需可选的 `sessionController`（web 提供） |
 | `dsh-memory`（行 id；子路径入口 `@hiandy24/dsh-memory/memory`） | 记忆注入、后台合并、`memory_distill` | `tools`、`llm`、`sessionQuery`、`workspaceRegistry` |
 
-- 标准的 web / base profile 两组服务齐备，可直接安装。
-- 若缺 `llm`（提供模型路由的 bundle 没启用或 provider 没配凭据）或缺
-  `workspaceRegistry`，记忆入口会停在“等待服务”状态、工具不会注册，但会话工具
-  照常工作，不必因此回滚整个包。补齐服务（启用相应 bundle、为默认模型 provider
-  配好凭据、确认 workspace 注册可用）后重组即可激活，无需重装本包。
+- 标准 web profile 服务齐备，可直接安装。
+- base / headless 等 base 系 profile 不提供 `workspaceRegistry`，记忆入口会停在“等待服务”
+  状态、工具不会注册；也不提供 `sessionController`，`session_send` 会报
+  “This Host provides no sessionController service; cross-session delivery is unavailable.”。
+  `session_list`、`session_transcript_read` 及 rollout 维护仍可用。
+- 若缺 `llm`（提供模型路由的 bundle 没启用或 provider 没配凭据），记忆入口同样会停在
+  “等待服务”状态、工具不会注册，但会话工具照常工作，不必因此回滚整个包。补齐服务
+  （启用相应 bundle、为默认模型 provider 配好凭据、确认 workspace 注册可用）后重组即可
+  激活，无需重装本包。
 - 安装后验证：先调 `session_list` 确认会话入口已注册；再看工具列表里是否有
   `memory_distill`，有则记忆入口已激活；没有就按插件页对应行的等待原因排查服务。
 
 ## 安装
 
-本地目录安装（等价 `dsh plugin --profile web add <abs path>`，或在 Plugins 页面添加本地目录）。
+本地目录安装前需先构建（`lib/` 被 `.gitignore` 忽略，本地 `link:` 安装不会运行
+`prepare`）：
+
+```sh
+npm install
+npm run build
+```
+
+然后执行 `dsh plugin --profile web add <abs path>`（或在 Plugins 页面添加本地目录）。
 
 也可以直接从 GitHub 源码安装：
 
@@ -105,8 +121,9 @@ git 安装拉取的是源码，pnpm 会运行本包的 `prepare` 脚本构建 `l
    "@hiandy24/dsh-memory"，dsh.profile.bundles 含同名项；缺了就补登记（没有它
    patch 层不生效）。
 4. 再次 dump-config，确认含两行注册（dsh-memory 根入口与
-   @hiandy24/dsh-memory/memory 子入口）且 preset-standard 已被本包替换，
-   无 activated failed。
+   @hiandy24/dsh-memory/memory 子入口）且 preset-standard 已被本包替换；
+   dump-config 只确认组合结果，不代表插件已激活，激活状态看 Plugins 页或
+   plugin_manager 列表。
 5. 冒烟：调 session_list 应正常；工具列表出现 memory_distill 才算记忆入口
    已激活；缺失时按 Plugins 页对应行的等待原因补服务后重组，不要静默结束。
 6. 任何要写入 profile 目录的操作被权限策略拦住时，向用户申请 Full access 或

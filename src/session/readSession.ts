@@ -3,6 +3,7 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 // Pulls the `compaction/end` (and related) SessionEventMap augmentation into scope.
 import type {} from '@deepseek-ai/dsh-compaction/types';
+import { untilAborted } from './abort.ts';
 
 const DEFAULT_LIMIT = 40;
 const MAX_LIMIT = 80;
@@ -17,17 +18,79 @@ const MAX_TOOL_NAME_CHARS = 80;
 const MAX_WEB_SEARCH_SOURCES = 5;
 const MAX_WEB_HEADLINE_CHARS = 200;
 const MAX_SUBAGENT_RESULT_CHARS = 500;
+const ALLOWED_ARGUMENTS = new Set([
+  'session_id',
+  'mode',
+  'query',
+  'context',
+  'after_seq',
+  'before_seq',
+  'limit',
+  'include_tools',
+]);
+
+function truncateCodePoints(normalized: string, max: number): string {
+  if (normalized.length <= max) return normalized;
+  let kept = '';
+  let previous = '';
+  let count = 0;
+  for (const character of normalized) {
+    count++;
+    if (count > max) return previous + '…';
+    previous = kept;
+    kept += character;
+  }
+  return normalized;
+}
 
 function clip(text: string, max: number): string {
-  const normalized = text.replace(/\r\n/g, '\n').trim();
-  if (normalized.length <= max) return normalized;
-  return normalized.slice(0, max - 1) + '…';
+  return truncateCodePoints(text.replace(/\r\n/g, '\n').trim(), max);
 }
 
 function outlineClip(text: string, max: number): string {
-  const normalized = text.replace(/\s+/g, ' ').trim();
+  return truncateCodePoints(text.replace(/\s+/g, ' ').trim(), max);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchSpan(text: string, normalizedQuery: string): { start: number; text: string } | undefined {
+  if (normalizedQuery.length === 0) return undefined;
+  const pattern = normalizedQuery.split(' ').map(escapeRegExp).join('\\s+');
+  const match = new RegExp(pattern, 'i').exec(text);
+  if (match === null) return undefined;
+  return { start: match.index, text: match[0] };
+}
+
+function clipWithMatch(text: string, max: number, normalizedQuery: string): string {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
   if (normalized.length <= max) return normalized;
-  return normalized.slice(0, max - 1) + '…';
+  const characters = Array.from(normalized);
+  if (characters.length <= max) return normalized;
+  const match = matchSpan(normalized, normalizedQuery);
+  if (match === undefined) return truncateCodePoints(normalized, max);
+  const start = Array.from(normalized.slice(0, match.start)).length;
+  const matchLength = Array.from(match.text).length;
+  const length = characters.length;
+  if (matchLength >= max) {
+    if (matchLength === max) return characters.slice(start, start + max).join('');
+    return characters.slice(start, start + max - 1).join('') + '…';
+  }
+  let leftPad = start > 0 ? 1 : 0;
+  let rightPad = start + matchLength < length ? 1 : 0;
+  if (matchLength + leftPad + rightPad > max) rightPad = 0;
+  if (matchLength + leftPad > max) leftPad = 0;
+  const available = max - leftPad - rightPad;
+  const extra = available - matchLength;
+  let windowStart = Math.max(0, start - Math.floor(extra / 2));
+  let windowEnd = Math.min(length, windowStart + available);
+  if (windowEnd - windowStart < available) {
+    windowStart = Math.max(0, windowEnd - available);
+  }
+  const prefix = windowStart > 0 && leftPad === 1 ? '…' : '';
+  const suffix = windowEnd < length && rightPad === 1 ? '…' : '';
+  return prefix + characters.slice(windowStart, windowEnd).join('') + suffix;
 }
 
 interface ContentBlockLike {
@@ -48,6 +111,11 @@ function textOf(blocks: unknown): string {
 
 function dataOf(event: SessionEvent): Record<string, any> {
   return (event.data ?? {}) as Record<string, any>;
+}
+
+function isReplacementSurfaceEvent(event: SessionEvent): boolean {
+  const surfaceOp = (event as { surfaceOp?: unknown }).surfaceOp;
+  return surfaceOp !== undefined && surfaceOp !== 'append';
 }
 
 type Role = 'user' | 'assistant' | 'tool' | 'subagent';
@@ -86,6 +154,7 @@ function projectEvents(events: readonly SessionEvent[], includeTools: boolean): 
   const messages: ProjectedMessage[] = [];
   const toolCalls = new Map<string, { name: string; seq: number }>();
   for (const event of events) {
+    if (isReplacementSurfaceEvent(event)) continue;
     const data = dataOf(event);
     if (event.type === 'user/message') {
       const kind = data.source?.kind;
@@ -150,7 +219,11 @@ interface BudgetResult {
   clippedContent: boolean;
 }
 
-function applyBudget(messages: ProjectedMessage[], initiallyTruncated: boolean): BudgetResult {
+function applyBudget(
+  messages: ProjectedMessage[],
+  initiallyTruncated: boolean,
+  normalizedQuery?: string,
+): BudgetResult {
   let messagesOmitted = initiallyTruncated;
   let clippedContent = false;
   let used = 0;
@@ -159,7 +232,9 @@ function applyBudget(messages: ProjectedMessage[], initiallyTruncated: boolean):
     const message = messages[i];
     const max =
       message.role === 'tool' ? MAX_TOOL_CHARS : message.role === 'subagent' ? MAX_SUBAGENT_RESULT_CHARS : MAX_MESSAGE_CHARS;
-    const text = clip(message.text, max);
+    const text = normalizedQuery !== undefined && message.matched === true
+      ? clipWithMatch(message.text, max, normalizedQuery)
+      : clip(message.text, max);
     if (text.length !== message.text.length) clippedContent = true;
     if (keptReversed.length > 0 && used + text.length > MAX_TOTAL_CHARS) {
       messagesOmitted = true;
@@ -227,6 +302,7 @@ function projectOutline(events: readonly SessionEvent[], inheritedEventCount: nu
   let standaloneCompactionCount = 0;
 
   for (const event of events) {
+    const replacement = isReplacementSurfaceEvent(event);
     const data = dataOf(event);
     if (current === undefined && event.type !== 'turn/start' && event.type !== 'turn/end') {
       outsideTurnEvents++;
@@ -261,7 +337,7 @@ function projectOutline(events: readonly SessionEvent[], inheritedEventCount: nu
       if (event.type === 'step/start') {
         current.steps++;
       } else if (event.type === 'user/message') {
-        if (data.source?.kind === 'user') {
+        if (!replacement && data.source?.kind === 'user') {
           const text = textOf(data.content);
           if (text) {
             current.userMessageCount++;
@@ -271,9 +347,11 @@ function projectOutline(events: readonly SessionEvent[], inheritedEventCount: nu
           }
         }
       } else if (event.type === 'assistant/message') {
-        const text = textOf(data.message?.content);
-        if (text) {
-          current.assistantText = outlineClip(text, 120);
+        if (!replacement) {
+          const text = textOf(data.message?.content);
+          if (text) {
+            current.assistantText = outlineClip(text, 120);
+          }
         }
       } else if (event.type === 'tool/call') {
         current.toolCalls++;
@@ -353,15 +431,17 @@ function renderTranscript(value: TranscriptValue): string {
     header.push(`inherited events: ${value.inheritedEventCount}`);
   }
   const isSearch = value.query !== undefined;
+  let returnedMatches = 0;
   if (isSearch) {
-    const returnedMatches = value.messages.filter((message) => message.matched === true).length;
+    returnedMatches = value.messages.filter((message) => message.matched === true).length;
     header.push(`search: ${JSON.stringify(value.query)}`);
     header.push(
       `matches: ${value.matchedCount ?? 0} in ${value.scannedMessages ?? 0} messages (${returnedMatches} returned, marked *)`,
     );
   }
   header.push(`window: ${windowLine}`);
-  if (value.messagesOmitted && value.messages.length > 0) {
+  const hasOlderMatches = !isSearch || returnedMatches < (value.matchedCount ?? 0);
+  if (value.messagesOmitted && value.messages.length > 0 && hasOlderMatches) {
     header.push(`next page: older before_seq=${value.fromSeq}`);
   }
   if (value.messages.length === 0) {
@@ -439,6 +519,10 @@ interface ReadArgs {
 function parseArgs(raw: unknown, currentSessionId: string | undefined): ReadArgs {
   if (!isPlainObject(raw)) {
     throw new Error('Invalid arguments: expected an object.');
+  }
+  const unknown = Object.keys(raw).filter((key) => !ALLOWED_ARGUMENTS.has(key)).sort();
+  if (unknown.length > 0) {
+    throw new Error(`session_transcript_read: unknown argument(s): ${unknown.join(', ')}`);
   }
   if (typeof raw.session_id !== 'string' || raw.session_id.trim() === '') {
     throw new Error('session_id must be a non-empty string.');
@@ -573,6 +657,7 @@ function createReadSessionTool(ctx: Context): ToolDefinition {
         include_tools: { type: 'boolean', description: 'Include tool calls/results in the projection and search scope. Default false.' },
       },
     },
+    host: 'independent',
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args: unknown, value: unknown) => {
@@ -593,7 +678,11 @@ function createReadSessionTool(ctx: Context): ToolDefinition {
       if (exec.signal.aborted) {
         throw new Error('The read was cancelled.');
       }
-      const snapshot = await ctx.sessionQuery.readSession(args.sessionId as SessionId);
+      const snapshot = await untilAborted(
+        ctx.sessionQuery.readSession(args.sessionId as SessionId),
+        exec.signal,
+        'The read was cancelled.',
+      );
       if (exec.signal.aborted) {
         throw new Error('The read was cancelled.');
       }
@@ -637,12 +726,14 @@ function createReadSessionTool(ctx: Context): ToolDefinition {
       let windowTruncated = false;
       let matchedCount: number | undefined;
       let scannedMessages: number | undefined;
+      let normalizedQuery: string | undefined;
       if (args.query !== undefined) {
-        const normalizedQuery = normalizeForMatch(args.query);
+        const normalized = normalizeForMatch(args.query);
+        normalizedQuery = normalized;
         const hitSet = new Set<number>();
         const hits: number[] = [];
         eligible.forEach((message, index) => {
-          if (normalizeForMatch(message.text).includes(normalizedQuery)) {
+          if (normalizeForMatch(message.text).includes(normalized)) {
             hits.push(index);
             hitSet.add(index);
           }
@@ -676,7 +767,7 @@ function createReadSessionTool(ctx: Context): ToolDefinition {
         windowTruncated = eligible.length > selected.length;
       }
 
-      const budget = applyBudget(selected, windowTruncated);
+      const budget = applyBudget(selected, windowTruncated, normalizedQuery);
       const fromSeq = budget.messages[0]?.seq ?? args.afterSeq ?? 0;
       const throughSeq = budget.messages[budget.messages.length - 1]?.seq ?? fromSeq;
       const value: TranscriptValue = {

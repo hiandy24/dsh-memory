@@ -14,6 +14,7 @@ const nodeOptions = {
   entryPoints: [
     { in: 'src/index.ts', out: 'index' },
     { in: 'src/memory-entry.ts', out: 'memory' },
+    { in: 'scripts/backfill-rollouts.mjs', out: 'backfill-rollouts' },
   ],
   outdir: 'lib',
   bundle: true,

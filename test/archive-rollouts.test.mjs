@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { renderSessionFromEvents, writeRollout } from '../src/session/saveRollout.ts';
+import { registerRolloutWriter } from '../src/session/rolloutWriter.ts';
 import {
   ARCHIVED_ROLLOUT_DIR,
   reconcileRolloutArchives,
@@ -30,6 +32,15 @@ async function seed(cwd) {
   await mkdir(active, { recursive: true });
   await mkdir(archived, { recursive: true });
   return { active, archived };
+}
+
+async function waitFor(predicate, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return true;
 }
 
 test('rollouts follow the archive set and nothing is deleted', async (t) => {
@@ -98,13 +109,13 @@ test('a throwing workspaceRegistry getter is treated as unavailable (rc4)', asyn
     },
   });
   let listener;
+  const handlers = new Map();
   const ctx = {
     get(name) {
       return name === 'workspaceRegistry' ? registry : undefined;
     },
     on(event, fn) {
-      assert.equal(event, 'session/event');
-      listener = fn;
+      handlers.set(event, fn);
       return () => {};
     },
     sessionQuery: {
@@ -116,7 +127,8 @@ test('a throwing workspaceRegistry getter is treated as unavailable (rc4)', asyn
   const dispose = registerRolloutArchiveSync(ctx, logger);
   // startup reconcile runs on a microtask chain; give it time to (not) move anything
   await new Promise((resolve) => setTimeout(resolve, 20));
-  listener({ header: { id: 'session-a', cwd } }, { type: 'turn/end' });
+  listener = handlers.get('session/event');
+  await listener({ header: { id: 'session-a', cwd } }, { type: 'turn/end' });
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.ok(existsSync(join(active, 'a.md')));
   assert.ok(!existsSync(join(archived, 'a.md')));
@@ -152,4 +164,285 @@ test('unreadable rollout headers count as failed instead of being silently skipp
   assert.deepEqual(result, { archived: 0, restored: 0, failed: 1 });
   assert.ok(existsSync(file), 'unreadable file is left in place');
   assert.ok(logger.logs.some(([level]) => level === 'warn'));
+});
+
+test('turn/end waits for the session writer tail before archiving the fresh rollout', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-race-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { archived } = await seed(cwd);
+  const CREATED = Date.UTC(2026, 10, 24, 7, 26, 31);
+  const id = 'session-race';
+  const header = { id, createdAt: CREATED, cwd, isSeeded: false, version: 4 };
+  const APP = { surfaceOp: 'append' };
+  const ev = (seq, type, data, extra = {}) => ({ seq, time: 1000 + seq, type, data, ...extra });
+  const eventsFor = (question) => [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: question }] }, APP),
+    ev(2, 'assistant/message', { message: { content: [{ type: 'text', text: 'answer' }] } }, APP),
+    ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ];
+  await writeRollout(renderSessionFromEvents(eventsFor('old-question'), header));
+
+  const registry = { archivedSessionIds: [id] };
+  const handlers = new Map();
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? registry : undefined;
+    },
+    on(event, fn) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        return [];
+      },
+      async readSession() {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return { session: header, inheritedEventCount: 0, events: eventsFor('new-question') };
+      },
+    },
+  };
+  const logger = makeLogger();
+  // Register the archive listener first: it must still observe the writer's
+  // turn/end queue entry after the synchronous event dispatch.
+  registerRolloutArchiveSync(ctx, logger);
+  registerRolloutWriter(ctx, { logger });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const event = ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } });
+  const pending = [];
+  for (const listener of handlers.get('session/event')) {
+    pending.push(listener({ header }, event));
+  }
+  await Promise.all(pending);
+
+  assert.deepEqual(await readdir(join(cwd, '.dsh', 'rollouts')), []);
+  const archivedFiles = await readdir(archived);
+  assert.equal(archivedFiles.length, 1);
+  const content = await readFile(join(archived, archivedFiles[0]), 'utf8');
+  assert.match(content, /new-question/);
+  assert.doesNotMatch(content, /old-question/);
+});
+
+test('workspace/session-archived moves an idle rollout and returns before the queued work', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-event-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  await writeFile(join(active, 'a.md'), rolloutBody('session-a', cwd), 'utf8');
+  const handlers = new Map();
+  let archivedIds = [];
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? { get archivedSessionIds() { return archivedIds; } } : undefined;
+    },
+    on(event, fn) {
+      handlers.set(event, fn);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        return [{ header: { id: 'session-a', cwd }, live: false, persisted: true }];
+      },
+    },
+  };
+  const logger = makeLogger();
+  const dispose = registerRolloutArchiveSync(ctx, logger);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  archivedIds = ['session-a'];
+
+  const onArchived = handlers.get('workspace/session-archived');
+  assert.equal(typeof onArchived, 'function');
+  assert.equal(onArchived({ sessionId: 'session-a' }), undefined);
+  assert.ok(await waitFor(() => existsSync(join(archived, 'a.md')) && !existsSync(join(active, 'a.md'))));
+  dispose();
+});
+
+test('workspace/session-unarchiving restores with the id removed before the registry update', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-unarchive-event-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  await writeFile(join(archived, 'a.md'), rolloutBody('session-a', cwd), 'utf8');
+  const handlers = new Map();
+  const archivedIds = ['session-a'];
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? { get archivedSessionIds() { return archivedIds; } } : undefined;
+    },
+    on(event, fn) {
+      handlers.set(event, fn);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        return [{ header: { id: 'session-a', cwd }, live: false, persisted: true }];
+      },
+    },
+  };
+  const logger = makeLogger();
+  const dispose = registerRolloutArchiveSync(ctx, logger);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const onUnarchiving = handlers.get('workspace/session-unarchiving');
+  assert.equal(typeof onUnarchiving, 'function');
+  await onUnarchiving({ sessionId: 'session-a' });
+  // The registry still reports the id as archived here: restoration must not
+  // depend on the post-update getter.
+  assert.deepEqual(archivedIds, ['session-a']);
+  assert.ok(existsSync(join(active, 'a.md')));
+  assert.ok(!existsSync(join(archived, 'a.md')));
+  dispose();
+});
+
+test('workspace/session-unarchiving failures warn but resolve so unarchive continues', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-unarchive-fail-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const handlers = new Map();
+  const logger = makeLogger();
+  const ctx = {
+    get() {
+      return { archivedSessionIds: ['session-a'] };
+    },
+    on(event, fn) {
+      handlers.set(event, fn);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        throw new Error('listing exploded');
+      },
+    },
+  };
+  const dispose = registerRolloutArchiveSync(ctx, logger);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const onUnarchiving = handlers.get('workspace/session-unarchiving');
+  await onUnarchiving({ sessionId: 'session-a' });
+  assert.ok(logger.logs.some(([level, template]) => level === 'warn' && String(template).includes('unarchive sync failed')));
+  dispose();
+});
+
+test('a concurrent turn/end during unarchiving is repaired after the archive update', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-unarchive-race-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  await writeFile(join(archived, 'a.md'), rolloutBody('session-a', cwd), 'utf8');
+  let archivedIds = ['session-a'];
+  const handlers = new Map();
+  const listing = [
+    { header: { id: 'session-a', cwd }, live: false, persisted: true },
+    { header: { id: 'session-b', cwd }, live: false, persisted: true },
+  ];
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? { get archivedSessionIds() { return archivedIds; } } : undefined;
+    },
+    on(event, fn) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        return listing;
+      },
+    },
+  };
+  const dispose = registerRolloutArchiveSync(ctx, makeLogger());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const unarchiving = handlers.get('workspace/session-unarchiving');
+  const onUnarchiving = unarchiving.at(-1);
+  assert.equal(typeof onUnarchiving, 'function');
+  await onUnarchiving({ sessionId: 'session-a' });
+  assert.ok(existsSync(join(active, 'a.md')));
+
+  // Host has not updated the durable archive set yet: a concurrent turn/end
+  // reconcile still reads the old set and moves A back to archived.
+  for (const listener of handlers.get('session/event') ?? []) {
+    await listener({ header: { id: 'session-b', cwd } }, { type: 'turn/end' });
+  }
+  assert.ok(existsSync(join(archived, 'a.md')));
+  archivedIds = [];
+
+  // The post-unarchive verification observes the new set and repairs the file.
+  assert.ok(await waitFor(() => existsSync(join(active, 'a.md')) && !existsSync(join(archived, 'a.md'))));
+  dispose();
+});
+
+test('session/title wakes archive sync and moves a late title rollout to archived', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-title-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  const archivedIds = ['session-a'];
+  const handlers = new Map();
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? { get archivedSessionIds() { return archivedIds; } } : undefined;
+    },
+    on(event, fn) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        return [{ header: { id: 'session-a', cwd }, live: false, persisted: true }];
+      },
+    },
+  };
+  const dispose = registerRolloutArchiveSync(ctx, makeLogger());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  await writeFile(join(active, 'a.md'), rolloutBody('session-a', cwd), 'utf8');
+  const results = [];
+  for (const listener of handlers.get('session/event') ?? []) {
+    results.push(listener({ header: { id: 'session-a', cwd } }, { type: 'session/title' }));
+  }
+  await Promise.all(results);
+  assert.ok(await waitFor(() => !existsSync(join(active, 'a.md')) && existsSync(join(archived, 'a.md'))));
+  dispose();
+});
+
+test('unreadable rollout directories count as failed and warn', async (t) => {
+  if (process.platform === 'win32') return;
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-dir-'));
+  const { active } = await seed(cwd);
+  await writeFile(join(active, 'a.md'), rolloutBody('session-a', cwd), 'utf8');
+  await chmod(active, 0o000);
+  t.after(async () => {
+    await chmod(active, 0o700).catch(() => {});
+    await rm(cwd, { recursive: true, force: true });
+  });
+  const logger = makeLogger();
+  const result = await reconcileRolloutArchives({ cwd, archivedIds: new Set(['session-a']), logger });
+  assert.deepEqual(result, { archived: 0, restored: 0, failed: 1 });
+  assert.ok(logger.logs.some(([level]) => level === 'warn'));
+});
+
+test('archive sync disposes the session and workspace listeners together', async () => {
+  const disposed = [];
+  const ctx = {
+    get() {
+      return undefined;
+    },
+    on(event) {
+      return () => disposed.push(event);
+    },
+    sessionQuery: {
+      async listSessions() {
+        return [];
+      },
+    },
+  };
+  const dispose = registerRolloutArchiveSync(ctx, makeLogger());
+  dispose();
+  assert.deepEqual(disposed.sort(), [
+    'session/event',
+    'workspace/session-archived',
+    'workspace/session-unarchiving',
+  ]);
 });

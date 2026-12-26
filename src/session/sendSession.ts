@@ -1,7 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { SessionRecord } from '@deepseek-ai/dsh-session-query';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { untilAborted } from './abort.ts';
 import { isTopLevel, resolveTitles } from './listSessions.ts';
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -9,12 +11,13 @@ declare module '@deepseek-ai/dsh-llm' {
     'agent-message': {
       readonly kind: 'agent-message'
       readonly form: 'relay'
-      readonly senderSessionId: string
+      readonly senderSessionId: SessionId
     }
   }
 }
 
 const MAX_TITLE_CANDIDATES = 100;
+const ALLOWED_ARGUMENTS = new Set(['session_id', 'title', 'message']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -29,6 +32,10 @@ interface SendArgs {
 function parseArgs(raw: unknown): SendArgs {
   if (!isPlainObject(raw)) {
     throw new Error('Invalid arguments: expected an object.');
+  }
+  const unknown = Object.keys(raw).filter((key) => !ALLOWED_ARGUMENTS.has(key)).sort();
+  if (unknown.length > 0) {
+    throw new Error(`session_send: unknown argument(s): ${unknown.join(', ')}`);
   }
   if (typeof raw.message !== 'string' || raw.message.trim() === '') {
     throw new Error('message must be a non-empty string.');
@@ -59,6 +66,7 @@ async function resolveTarget(
   records: readonly SessionRecord[],
   args: SendArgs,
   cwd: string,
+  signal: AbortSignal,
 ): Promise<string> {
   const candidates = records.filter(
     (record) => isTopLevel(record) && record.header.cwd === cwd,
@@ -85,7 +93,7 @@ async function resolveTarget(
       `this workspace has ${candidates.length} top-level sessions; title addressing is limited to 100 because each title costs one log replay. Send by session_id instead.`,
     );
   }
-  const titles = await resolveTitles(ctx, candidates);
+  const titles = await untilAborted(resolveTitles(ctx, candidates, signal), signal, 'The send was cancelled.');
   const exact = candidates.filter((record) => titles.get(String(record.header.id)) === title);
   const pool =
     exact.length > 0
@@ -125,6 +133,27 @@ interface SessionControllerLike {
   resolveAgent(id: string): Promise<{ agent: AgentLike } | { error: unknown }>;
 }
 
+interface WorkspaceRegistryLike {
+  archivedSessionIds?: readonly unknown[];
+}
+
+function assertNotArchived(ctx: Context, sessionId: string): void {
+  let archivedIds: readonly unknown[] | undefined;
+  try {
+    const registry = (ctx as unknown as { get(name: string): unknown }).get('workspaceRegistry') as
+      | WorkspaceRegistryLike
+      | undefined;
+    archivedIds = registry?.archivedSessionIds;
+  } catch {
+    // An uninitialized registry getter is an unavailable archive view, not a
+    // send failure; the Host's own pre-step gate remains authoritative.
+    return;
+  }
+  if (archivedIds?.some((id) => String(id) === sessionId) === true) {
+    throw new Error(`session "${sessionId}" is archived; unarchive it before sending a message.`);
+  }
+}
+
 interface SendValue {
   accepted: true;
   sessionId: string;
@@ -147,6 +176,7 @@ export function registerSessionSendTool(ctx: Context): () => void {
         message: { type: 'string', description: 'Message text to deliver. Required, non-blank.' },
       },
     },
+    host: 'independent',
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args: unknown, value: unknown) => {
@@ -155,14 +185,17 @@ export function registerSessionSendTool(ctx: Context): () => void {
       },
     },
     timeoutMs: 60_000,
-    isConcurrencySafe: () => true,
     async execute(raw: unknown, exec) {
       const args = parseArgs(raw);
       if (!exec.agent) {
         throw new Error('session_send requires a live caller Agent.');
       }
       const callerId = String(exec.agent.id);
-      const records = await ctx.sessionQuery.listSessions();
+      const records = await untilAborted(
+        ctx.sessionQuery.listSessions(exec.signal),
+        exec.signal,
+        'The send was cancelled.',
+      );
       if (exec.signal.aborted) {
         throw new Error('The send was cancelled.');
       }
@@ -171,30 +204,32 @@ export function registerSessionSendTool(ctx: Context): () => void {
       if (cwd === undefined) {
         throw new Error('The caller session has no working directory, so cross-session sends are disabled.');
       }
-      const targetId = await resolveTarget(ctx, records, args, cwd);
+      const targetId = await resolveTarget(ctx, records, args, cwd, exec.signal);
       if (exec.signal.aborted) {
         throw new Error('The send was cancelled.');
       }
       if (targetId === callerId) {
         throw new Error('session_send cannot message the caller session itself.');
       }
+      assertNotArchived(ctx, targetId);
       const controller = (ctx as unknown as { get(name: string): unknown }).get(
         'sessionController',
       ) as SessionControllerLike | undefined;
       if (controller === undefined || controller === null) {
         throw new Error('This Host provides no sessionController service; cross-session delivery is unavailable.');
       }
-      const found = await controller.resolveAgent(targetId);
+      const found = await untilAborted(controller.resolveAgent(targetId), exec.signal, 'The send was cancelled.');
       if (exec.signal.aborted) {
         throw new Error('The send was cancelled.');
       }
+      assertNotArchived(ctx, targetId);
       if (found !== null && typeof found === 'object' && 'error' in found) {
         throw new Error(`cannot resume session "${targetId}": ${describeError((found as { error: unknown }).error)}`);
       }
       const agent = (found as { agent: AgentLike }).agent;
       const message = createUserMessage({
         content: [{ type: 'text', text: `Session ${callerId} sent a message: ${args.message}` }],
-        source: { kind: 'agent-message', form: 'relay', senderSessionId: callerId },
+        source: { kind: 'agent-message', form: 'relay', senderSessionId: callerId as SessionId },
       });
       agent.steer(message);
       const value: SendValue = {

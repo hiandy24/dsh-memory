@@ -33,29 +33,60 @@ function shortHash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 16)
 }
 
+function parseUrlOrigin(candidate: string): { host: string; path: string } | undefined {
+  let parsed: URL
+  try {
+    parsed = new URL(candidate)
+  } catch {
+    return undefined
+  }
+  const scheme = parsed.protocol.slice(0, -1).toLowerCase()
+  const port = parsed.port
+  const defaultPort = (scheme === 'http' && port === '80')
+    || (scheme === 'https' && port === '443')
+    || (scheme === 'ssh' && port === '22')
+    || (scheme === 'git' && port === '9418')
+  // URL already strips known default ports (http/https); the explicit check
+  // covers non-special schemes such as ssh and git.
+  return {
+    host: (defaultPort ? parsed.hostname : parsed.host).toLowerCase(),
+    path: parsed.pathname,
+  }
+}
+
 function normalizeOrigin(raw: string): string | undefined {
   const text = raw.trim()
   if (text === '') return undefined
   let host: string
   let path: string
-  const scp = /^[^@\s]+@([^:\s]+):(.+)$/.exec(text)
-  if (scp) {
-    host = scp[1] as string
-    path = scp[2] as string
-  } else {
-    const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`
-    let parsed: URL
-    try {
-      parsed = new URL(candidate)
-    } catch {
-      return undefined
-    }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    const parsed = parseUrlOrigin(text)
+    if (parsed === undefined) return undefined
     host = parsed.host
-    path = parsed.pathname
+    path = parsed.path
+  } else {
+    const scp = /^[^@\s]+@([^:\s]+):(.+)$/.exec(text)
+    if (scp !== null) {
+      host = (scp[1] as string).toLowerCase()
+      path = scp[2] as string
+    } else {
+      // Scheme-less host/path origins are still URLs in practice.
+      const parsed = parseUrlOrigin(`https://${text}`)
+      if (parsed === undefined) return undefined
+      host = parsed.host
+      path = parsed.path
+    }
   }
-  const normalizedPath = path.normalize('NFC').replace(/^\/+/, '').replace(/\.git$/, '').replace(/\/+$/, '')
+  // Remove trailing slashes before stripping `.git`, then any slash exposed
+  // by removing `.git` (for `/repo/.git`).
+  const normalizedPath = path
+    .normalize('NFC')
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/, '')
+    .replace(/\/+$/, '')
   if (host === '' || normalizedPath === '') return undefined
-  return `${host.toLowerCase()}/${normalizedPath}`
+  return `${host}/${normalizedPath}`
 }
 
 function originOf(cwd: string): string | undefined {

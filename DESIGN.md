@@ -15,17 +15,17 @@
 2. **记忆部分**（原 dsh-memory 0.4.0）：消费本包写出的 rollout 合并成项目摘要（目标 10 KB、硬上限 12 KB），新会话首步注入；
    单工具 `memory_distill`。
 
-合并方式是打包/入口合并，不是行为重写：四个工具与全部模块行为、常量、错误文案保持不变；
-记忆部分仍只通过 rollout Markdown 文件契约消费会话工具部分的产出。
+合并方式是打包/入口合并；后续版本在不改变工具面与文件契约的前提下持续做健壮性修正，
+具体行为以源码与测试为准。记忆部分仍只通过 rollout Markdown 文件契约消费会话工具部分的产出。
 详细行为以源码与测试为准，本文件只记录总纲与对齐决策，不重复全文。
 
 ## 2. 架构
 
 ```text
-session/event: turn/end (已提交)
+session/event: turn/end (已提交) / session/title
   └─ dsh-memory（会话部分）
        rolloutWriter ──► <cwd>/.dsh/rollouts/<创建时间>-<id>.md
-       archiveRollouts ◄ workspace v2 归档名单 ► .dsh/rollouts-archived/（只移不删）
+       archiveRollouts ◄ workspace v2 归档名单 / 归档事件 ► .dsh/rollouts-archived/（只移不删）
        工具 session_list / session_transcript_read / session_send（读原始 log 投影）
 
 rollout Markdown ──文件契约──► dsh-memory（记忆部分，同包）
@@ -38,8 +38,13 @@ rollout Markdown ──文件契约──► dsh-memory（记忆部分，同包�
 关键决策（不可偏离）：文件即接口；每对话冻结（sweep 只调度一次、
 detached、不 await，注入读磁盘旧摘要）；无时间窗筛选（未归档/非 subagent/depth=0/
 非 isSeeded/同项目 key，按 rollout mtime 降序取 ≤2）；fail-closed（空/超限重试一次，
-仍失败保留旧摘要）；只读投影读完整原始 log（含 fork 前缀与 compaction 掩蔽历史）；
+仍失败保留旧摘要）；只读投影读原始 log 的 append-origin 内容（含 fork 前缀与压缩前历史，
+不重复展示 surface replacement 副本）；
 极小工具面（3 + 1）。
+
+Rollout Markdown 中每条用户消息前有一个隐藏标记 `<!-- dsh-memory:user -->`；writer 会
+中和 assistant 正文里可能伪造折叠/用户标记的结构行（代码围栏内内容不改），memory 读取时
+按标记解析用户消息与结论；没有标记的旧 rollout 继续走原有启发式解析。
 
 ## 3. 非目标
 
@@ -55,23 +60,26 @@ dsh-plugins/             （包 dsh-memory 本身）
 ├── src/index.ts         （根入口：会话工具与维护器，inject tools+sessionQuery）
 ├── src/memory-entry.ts  （./memory 子入口：注入/sweep/memory_distill，inject 四服务）
 ├── src/session/         {listSessions,readSession,sendSession,saveRollout,
-│                        rolloutWriter,backfill,archiveRollouts}.ts
+│                        rolloutWriter,backfill,archiveRollouts,abort}.ts
 ├── src/memory/          {inject,llm,prompt,rollout,run,security,store,tool}.ts
-├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/113 测试）
+├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/164 测试）
 └── locale/, memory/{locale,icon.svg}, icon.svg, build.mjs, tsconfig*.json,
     cordis.patch.yml（两行注册 + preset-standard persona 覆盖）
 ```
 
 共同约定：`type: module`；build = esbuild（bundle、external 全部 npm 包、
-ESM、node22 target、sourcemap、非 watch 时 minify）+ tsc 声明（`lib/types/`）；
-`npm run check` = typecheck + node --test + build，必须全绿；源码全 erasable TS
-（无 enum/namespace/参数属性），测试/CLI 直接 import `.ts` 靠 Node 原生 type-stripping；
+ESM、node22 target、sourcemap、非 watch 时 minify；入口为 `lib/index.js`、`lib/memory.js`
+与 `lib/backfill-rollouts.js`）+ tsc 声明（`lib/types/`）；
+`npm run check` = typecheck + build + node --test（pretest 负责构建），必须全绿；源码全 erasable TS
+（无 enum/namespace/参数属性），测试与源码 CLI 直接 import `.ts` 靠 Node 原生 type-stripping；
+安装包内的 backfill CLI 使用构建后的 `lib/backfill-rollouts.js`（Node 内置 `node:zlib` 解 zstd）；
 内部 import 带 `.ts` 扩展名；对 `@deepseek-ai/*` 只用 type import（会话部分唯一
 运行时值导入是 `@deepseek-ai/dsh-llm` 的 `createUserMessage`，peerDependency）。
 
 ## 5. 安装与激活
 
-`npm run check` 全绿后，用 `plugin_manager install_bundle` 安装本目录
+本地目录安装前先 `npm install && npm run build`（`lib/` 不入 git，`link:` 安装不会运行
+`prepare`）；用 `plugin_manager install_bundle` 安装本目录
 （等价 `dsh plugin --profile web add <abs path>`），profile 出现
 `"@hiandy24/dsh-memory": "link:…"` 及对应 bundle（两行注册，
 `dsh-memory-session-tools` 与 `dsh-memory`，外加 persona 覆盖）。
@@ -81,5 +89,6 @@ ESM、node22 target、sourcemap、非 watch 时 minify）+ tsc 声明（`lib/typ
 
 验收清单（session-tools 8 条、memory 15 条），逐条执行后汇总报告：
 工具可见性、rollout 格式、transcript current/outline/中文检索、归档双向移动、
-session_send 投递与拒绝、backfill 幂等与无注册表拒写、memory 首步 sweep 落盘与
-次会话注入、哈希判变跳过、note 蒸馏、失败保留旧摘要、compaction/rewind 重注入、check 全绿。
+归档/取消归档事件与 writer 串行、session_send 投递与归档/拒绝、backfill 幂等与无注册表拒写、
+memory 首步 sweep 落盘与次会话注入、哈希判变跳过、note 蒸馏、失败保留旧摘要、
+compaction/rewind 重注入、check 与构建后 CLI 全绿。

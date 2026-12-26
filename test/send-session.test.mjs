@@ -15,12 +15,28 @@ const record = (id, extra = {}) => ({
   persisted: extra.persisted ?? true,
 });
 
-function makeSend({ records, titles = {}, controller } = {}) {
+function makeSend({
+  records,
+  titles = {},
+  controller,
+  workspaceRegistry,
+  listDelayMs = 0,
+  titleDelayMs = 0,
+  resolveDelayMs = 0,
+} = {}) {
   const tools = new Map();
-  const state = { listCalls: 0, resolveCalls: [], steered: [] };
+  const state = {
+    listCalls: 0,
+    listCallsWithSignal: [],
+    titleCallsWithSignal: [],
+    resolveCalls: [],
+    steered: [],
+  };
+  const delay = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
   const defaultController = {
     async resolveAgent(id) {
       state.resolveCalls.push(id);
+      if (resolveDelayMs > 0) await delay(resolveDelayMs);
       return {
         agent: {
           steer(message) {
@@ -38,11 +54,15 @@ function makeSend({ records, titles = {}, controller } = {}) {
       },
     },
     sessionQuery: {
-      async listSessions() {
+      async listSessions(...args) {
         state.listCalls++;
+        state.listCallsWithSignal.push(args[0]);
+        if (listDelayMs > 0) await delay(listDelayMs);
         return records;
       },
-      async readTitleSnapshots(ids) {
+      async readTitleSnapshots(ids, signal) {
+        state.titleCallsWithSignal.push(signal);
+        if (titleDelayMs > 0) await delay(titleDelayMs);
         return ids.map((id) => ({
           sessionId: id,
           status: 'fulfilled',
@@ -55,6 +75,7 @@ function makeSend({ records, titles = {}, controller } = {}) {
     },
     get(name) {
       if (name === 'sessionController') return controller === undefined ? defaultController : controller;
+      if (name === 'workspaceRegistry') return workspaceRegistry;
       return undefined;
     },
   };
@@ -264,5 +285,165 @@ test('reject: no live caller agent and blank message', async () => {
     () => tool.execute({ session_id: 'target-1', message: '   ' }, exec()),
     /message must be a non-empty string/,
   );
+  assert.equal(state.steered.length, 0);
+});
+
+test('reject: archived target before resolveAgent', async () => {
+  let resolved = 0;
+  let steered = 0;
+  const controller = {
+    async resolveAgent() {
+      resolved++;
+      return { agent: { steer() { steered++; } } };
+    },
+  };
+  const { tool, state } = makeSend({
+    records: baseRecords(),
+    controller,
+    workspaceRegistry: { archivedSessionIds: ['target-1'] },
+  });
+  await assert.rejects(
+    () => tool.execute({ session_id: 'target-1', message: 'hi' }, exec()),
+    /session "target-1" is archived; unarchive it before sending a message/,
+  );
+  assert.equal(resolved, 0);
+  assert.equal(steered, 0);
+  assert.equal(state.listCalls, 1);
+});
+
+test('reject: target becomes archived while resolveAgent is pending', async () => {
+  const archived = [];
+  let steered = 0;
+  const controller = {
+    async resolveAgent() {
+      archived.push('target-1');
+      return { agent: { steer() { steered++; } } };
+    },
+  };
+  const { tool } = makeSend({
+    records: baseRecords(),
+    controller,
+    workspaceRegistry: { archivedSessionIds: archived },
+  });
+  await assert.rejects(
+    () => tool.execute({ session_id: 'target-1', message: 'hi' }, exec()),
+    /session "target-1" is archived; unarchive it before sending a message/,
+  );
+  assert.deepEqual(archived, ['target-1']);
+  assert.equal(steered, 0);
+});
+
+test('workspaceRegistry service is optional for sending', async () => {
+  const { tool, state } = makeSend({ records: baseRecords() });
+  const value = await tool.execute({ session_id: 'target-1', message: 'hi' }, exec());
+  assert.equal(value.accepted, true);
+  assert.equal(state.steered.length, 1);
+});
+
+test('a throwing workspaceRegistry getter does not block sending', async () => {
+  const records = baseRecords();
+  const tools = new Map();
+  const steered = [];
+  const ctx = {
+    tools: {
+      register(def) {
+        tools.set(def.name, def);
+        return () => {};
+      },
+    },
+    sessionQuery: {
+      async listSessions() {
+        return records;
+      },
+      async readTitleSnapshots() {
+        return [];
+      },
+    },
+    get(name) {
+      if (name === 'workspaceRegistry') {
+        return {
+          get archivedSessionIds() {
+            throw new Error('workspace registry is not started yet');
+          },
+        };
+      }
+      if (name === 'sessionController') {
+        return {
+          async resolveAgent() {
+            return { agent: { steer(message) { steered.push(message); } } };
+          },
+        };
+      }
+      return undefined;
+    },
+  };
+  registerSessionSendTool(ctx);
+  const tool = tools.get('session_send');
+  const value = await tool.execute({ session_id: 'target-1', message: 'hi' }, exec());
+  assert.equal(value.accepted, true);
+  assert.equal(steered.length, 1);
+});
+
+test('reject: unknown arguments are listed alphabetically', async () => {
+  const { tool, state } = makeSend({ records: baseRecords() });
+  await assert.rejects(
+    () => tool.execute({ session_id: 'target-1', message: 'hi', zeta: 1, alpha: 2 }, exec()),
+    /session_send: unknown argument\(s\): alpha, zeta/,
+  );
+  assert.equal(state.listCalls, 0);
+  assert.equal(state.steered.length, 0);
+});
+
+test('definition is host-independent and exclusive', () => {
+  const { tool } = makeSend({ records: [] });
+  assert.equal(tool.host, 'independent');
+  assert.equal(tool.isConcurrencySafe, undefined);
+});
+
+test('abort settles quickly while listSessions is pending and forwards the signal', async () => {
+  const { tool, state } = makeSend({ records: baseRecords(), listDelayMs: 400 });
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = tool.execute(
+    { session_id: 'target-1', message: 'hi' },
+    { signal: controller.signal, agent: { id: 'caller-1' } },
+  );
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, /The send was cancelled\./);
+  assert.ok(Date.now() - started < 200);
+  assert.equal(state.listCallsWithSignal[0], controller.signal);
+  assert.equal(state.steered.length, 0);
+});
+
+test('abort settles quickly while title resolution is pending and forwards the signal', async () => {
+  const { tool, state } = makeSend({
+    records: baseRecords(),
+    titles: { 'target-1': 'Target Title' },
+    titleDelayMs: 400,
+  });
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = tool.execute(
+    { title: 'Target Title', message: 'hi' },
+    { signal: controller.signal, agent: { id: 'caller-1' } },
+  );
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, /The send was cancelled\./);
+  assert.ok(Date.now() - started < 200);
+  assert.equal(state.titleCallsWithSignal[0], controller.signal);
+  assert.equal(state.steered.length, 0);
+});
+
+test('abort settles quickly while resolveAgent is pending', async () => {
+  const { tool, state } = makeSend({ records: baseRecords(), resolveDelayMs: 400 });
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = tool.execute(
+    { session_id: 'target-1', message: 'hi' },
+    { signal: controller.signal, agent: { id: 'caller-1' } },
+  );
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, /The send was cancelled\./);
+  assert.ok(Date.now() - started < 200);
   assert.equal(state.steered.length, 0);
 });

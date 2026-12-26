@@ -7,13 +7,13 @@ const user = (seq, text, kind = 'user') =>
   ev(seq, 'user/message', { source: { kind }, content: [{ type: 'text', text }] });
 const assistant = (seq, text) =>
   ev(seq, 'assistant/message', { message: { content: [{ type: 'text', text }] } });
-const exec = (agentId) => ({
-  signal: new AbortController().signal,
+const exec = (agentId, signal = new AbortController().signal) => ({
+  signal,
   agent: agentId === undefined ? undefined : { id: agentId },
 });
 const render = (tool, value) => tool.output.render({}, value).map((b) => b.text).join('\n');
 
-function transcriptTool(snapshots) {
+function transcriptTool(snapshots, { readDelayMs = 0 } = {}) {
   const tools = new Map();
   const ctx = {
     tools: {
@@ -26,6 +26,7 @@ function transcriptTool(snapshots) {
       async readSession(id) {
         const snap = snapshots[String(id)];
         if (!snap) throw new Error(`no snapshot for ${id}`);
+        if (readDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, readDelayMs));
         return {
           session: snap.session ?? { id: String(id), cwd: '/w' },
           inheritedEventCount: snap.inheritedEventCount ?? 0,
@@ -393,4 +394,150 @@ test('outline turns use seq < inheritedEventCount for the inherited flag', async
   const value = await tool.execute({ session_id: 's1', mode: 'outline' }, exec('c'));
   assert.deepEqual(value.turns.map((t) => t.inherited), [true, false]);
   assert.equal(value.inheritedTurns, 1);
+});
+
+test('replacement surface events do not duplicate transcript rows or search hits', async () => {
+  const events = [
+    user(0, 'human prompt'),
+    ev(1, 'assistant/message', {
+      message: { content: [{ type: 'text', text: 'original answer NEEDLE' }] },
+    }),
+    ev(2, 'tool/call', { callId: 'c1', name: 'bash', arguments: '{}' }),
+    ev(3, 'tool/result', {
+      message: {
+        toolCallId: 'c1',
+        content: [{ type: 'text', text: 'original result NEEDLE' }],
+        isError: false,
+      },
+    }),
+    ev(4, 'assistant/message', {
+      message: { content: [{ type: 'text', text: 'replacement answer NEEDLE' }] },
+    }, { surfaceOp: { op: 'replace', startSeq: 1, endSeq: 1 } }),
+    ev(5, 'tool/result', {
+      message: {
+        toolCallId: 'c1',
+        content: [{ type: 'text', text: 'pruned result NEEDLE' }],
+        isError: false,
+      },
+    }, { surfaceOp: { op: 'replace', startSeq: 3, endSeq: 3 } }),
+  ];
+  const tool = transcriptTool({ s1: { events } });
+  const plain = await tool.execute({ session_id: 's1', include_tools: true, limit: 80 }, exec('c'));
+  assert.deepEqual(plain.messages.map((m) => m.seq), [0, 1, 2, 3]);
+  assert.ok(plain.messages.find((m) => m.seq === 3).text.includes('original result'));
+  const searched = await tool.execute(
+    { session_id: 's1', include_tools: true, query: 'NEEDLE', context: 0, limit: 80 },
+    exec('c'),
+  );
+  assert.equal(searched.matchedCount, 2);
+  assert.deepEqual(searched.messages.filter((m) => m.matched).map((m) => m.seq), [1, 3]);
+});
+
+test('outline ignores replacement assistant and user events', async () => {
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    user(1, 'human prompt'),
+    assistant(2, 'original outline answer'),
+    ev(3, 'user/message', {
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: 'replacement user' }],
+    }, { surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 } }),
+    ev(4, 'assistant/message', {
+      message: { content: [{ type: 'text', text: 'replacement assistant' }] },
+    }, { surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 } }),
+    ev(5, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ];
+  const tool = transcriptTool({ s1: { events } });
+  const value = await tool.execute({ session_id: 's1', mode: 'outline' }, exec('c'));
+  const [turnValue] = value.turns;
+  assert.equal(turnValue.userText, 'human prompt');
+  assert.equal(turnValue.userMessageCount, 1);
+  assert.equal(turnValue.assistantText, 'original outline answer');
+  assert.deepEqual([turnValue.startSeq, turnValue.endSeq], [0, 5]);
+});
+
+test('outline keeps replacement seq bounds while ignoring replacement text', async () => {
+  const events = [
+    ev(0, 'assistant/message', {
+      message: { content: [{ type: 'text', text: 'outside replacement' }] },
+    }, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 } }),
+    ev(1, 'turn/start', { turn: 1 }),
+    user(2, 'human prompt'),
+    ev(3, 'assistant/message', {
+      message: { content: [{ type: 'text', text: 'replacement assistant' }] },
+    }, { surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 } }),
+  ];
+  const tool = transcriptTool({ s1: { events } });
+  const value = await tool.execute({ session_id: 's1', mode: 'outline' }, exec('c'));
+  assert.equal(value.outsideTurnEvents, 1);
+  assert.equal(value.turns[0].endSeq, 3);
+  assert.equal(value.turns[0].assistantText, undefined);
+  assert.equal(value.turns[0].userMessageCount, 1);
+});
+
+test('session transcript read rejects unknown arguments alphabetically', async () => {
+  const tool = transcriptTool({ s1: { events: [] } });
+  await assert.rejects(
+    () => tool.execute({ session_id: 's1', zzz: 1, afterSeq: 1 }, exec('c')),
+    /session_transcript_read: unknown argument\(s\): afterSeq, zzz/,
+  );
+});
+
+test('read abort settles quickly while readSession is pending', async () => {
+  const tool = transcriptTool({ s1: { events: [] } }, { readDelayMs: 400 });
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = tool.execute({ session_id: 's1' }, exec('c', controller.signal));
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, /The read was cancelled\./);
+  assert.ok(Date.now() - started < 200);
+});
+
+test('search clips matched messages around the match', async () => {
+  const events = [assistant(0, `${'a'.repeat(2500)} NEEDLE_IN_TAIL ${'b'.repeat(200)}`)];
+  const tool = transcriptTool({ s1: { events } });
+  const value = await tool.execute({ session_id: 's1', query: 'NEEDLE_IN_TAIL' }, exec('c'));
+  assert.equal(value.matchedCount, 1);
+  const [message] = value.messages;
+  assert.equal(message.matched, true);
+  assert.ok(message.text.includes('NEEDLE_IN_TAIL'));
+  assert.ok(message.text.length <= 2000);
+  assert.equal(value.clippedContent, true);
+});
+
+test('search omits next page when all matches are returned but context was cut', async () => {
+  const events = Array.from({ length: 15 }, (_value, i) =>
+    assistant(i, i === 10 ? 'HIT at 10' : `filler ${i}`));
+  const tool = transcriptTool({ s1: { events } });
+  const value = await tool.execute(
+    { session_id: 's1', query: 'HIT', context: 3, limit: 3 },
+    exec('c'),
+  );
+  assert.deepEqual(value.messages.map((m) => m.seq), [9, 10, 11]);
+  assert.equal(value.matchedCount, 1);
+  assert.equal(value.messagesOmitted, true);
+  assert.equal(value.truncated, true);
+  const text = render(tool, value);
+  assert.ok(!text.includes('next page:'));
+  assert.ok(text.includes('(truncated)'));
+});
+
+test('search still offers an older page when a match remains', async () => {
+  const events = [assistant(0, 'HIT older'), assistant(1, 'filler'), assistant(2, 'HIT newer')];
+  const tool = transcriptTool({ s1: { events } });
+  const value = await tool.execute({ session_id: 's1', query: 'HIT', context: 0, limit: 1 }, exec('c'));
+  assert.equal(value.matchedCount, 2);
+  assert.deepEqual(value.messages.map((m) => m.seq), [2]);
+  assert.ok(render(tool, value).includes('next page: older before_seq=2'));
+});
+
+test('clipping does not split a UTF-16 surrogate pair', async () => {
+  const events = [assistant(0, `${'a'.repeat(1998)}😀TAIL`)];
+  const tool = transcriptTool({ s1: { events } });
+  const value = await tool.execute({ session_id: 's1' }, exec('c'));
+  const text = value.messages[0].text;
+  assert.equal(value.clippedContent, true);
+  assert.ok(text.isWellFormed());
+  assert.ok(text.includes('😀'));
+  assert.ok(text.endsWith('…'));
 });

@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { zstdDecompressSync } from 'node:zlib';
 import { backfillRollouts } from '../src/session/backfill.ts';
 
 function archivedIdsFrom(file) {
@@ -23,10 +23,8 @@ function archivedIdsFrom(file) {
 }
 
 function decode(file) {
-  if (file.endsWith('.zstd')) {
-    return execFileSync('zstd', ['-qdc', '--', file], { encoding: 'utf8', maxBuffer: 1 << 28 });
-  }
-  return readFileSync(file, 'utf8');
+  const raw = readFileSync(file);
+  return file.endsWith('.zstd') ? zstdDecompressSync(raw).toString('utf8') : raw.toString('utf8');
 }
 
 try {

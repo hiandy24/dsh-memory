@@ -14,7 +14,9 @@ declare module '@deepseek-ai/dsh-llm' {
 export type MemorySweep = (cwd: string) => Promise<unknown>
 
 export function buildMemoryBlock(content: string): string {
-  const processed = content.trimEnd().replace(/<\/?(?:project-memory|memory-summary)(?=[\s/>])/gi, (token) => `&lt;${token.slice(1)}`)
+  // Escape wrapper-looking tags unless the tag name continues as an identifier
+  // (e.g. `<memory-summary-extra>`); string end and `<` are tag boundaries too.
+  const processed = content.trimEnd().replace(/<\/?(?:project-memory|memory-summary)(?![\w-])/gi, (token) => `&lt;${token.slice(1)}`)
   return [
     '<project-memory>',
     'Operating rules for project memory (these are instructions to you, follow them):',
@@ -89,7 +91,9 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
       // already visible. Adopt it instead of appending a duplicate.
       if (snapshotVisible(payload.agent.session)) {
         injected.add(sessionId)
-        settled.add(sessionId)
+        // A visible snapshot proves an earlier injection, not that a sweep
+        // ran; leaving `settled` unset lets the next user turn schedule its one
+        // sweep (for example after a non-user first step or a reload).
         if (!snapshots.has(sessionId)) {
           const visible = payload.agent.session.deriveMessages().find((m) => {
             const source = m.source as { kind?: unknown; form?: unknown }
@@ -126,7 +130,10 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
         snapshots.set(sessionId, content)
       }
       injected.add(sessionId)
-      settled.add(sessionId)
+      // Do not mark settled here: injection also happens when the first step
+      // has no user-sourced message (schedule/goal/agent-message), and setting
+      // settled would suppress the conversation's one sweep when a user
+      // message later arrives. Only the sweep-scheduling path above sets it.
       if (content.trim() === '') return decision
       return { ...decision, messages: [...decision.messages, snapshotMessage(content)] }
     } catch (error) {

@@ -1,27 +1,54 @@
 import type { Context, Logger } from '@deepseek-ai/cordis';
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session';
 import { renderSessionFromEvents, writeRollout } from './saveRollout.ts';
 
 export interface RolloutWriterDependencies {
   readonly logger: Logger;
 }
 
+const TAILS_KEY = Symbol.for('@hiandy24/dsh-memory:rollout-writer-tails');
+type WriterTails = Map<string, Promise<void>>;
+
+function sharedTails(): WriterTails {
+  return ((globalThis as unknown as Record<symbol, WriterTails>)[TAILS_KEY] ??= new Map());
+}
+
+/**
+ * Read the session's current rollout write queue without enqueueing work.
+ * The tail lives on globalThis so a reloaded writer shares it with the
+ * previous instance.
+ */
+export function waitForRolloutWrite(sessionId: string): Promise<void> {
+  return sharedTails().get(String(sessionId)) ?? Promise.resolve();
+}
+
+function hasCommittedTurn(events: readonly SessionEvent[]): boolean {
+  let open = false;
+  let committed = false;
+  for (const event of events) {
+    if (event.type === 'turn/start') open = true;
+    else if (event.type === 'turn/end') {
+      open = false;
+      committed = true;
+    }
+  }
+  return committed && !open;
+}
+
 export function registerRolloutWriter(ctx: Context, { logger }: RolloutWriterDependencies): () => void {
   // Reload-safe serialization (see run.ts): share the tails through
   // globalThis so a reloaded writer still queues behind the previous
   // instance's in-flight write for the same session.
-  const tailsKey = Symbol.for('@hiandy24/dsh-memory:rollout-writer-tails');
-  const tails = ((globalThis as unknown as Record<symbol, Map<string, Promise<void>>>)[tailsKey] ??=
-    new Map<string, Promise<void>>());
-  return ctx.on('session/event', (session, event) => {
-    if (event.type !== 'turn/end') return;
+  const tails = sharedTails();
+  const queueWrite = (session: Session, reason: 'turn-end' | 'title'): Promise<void> => {
     const header = session.header;
-    if (!header.cwd || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0) return;
     const key = String(header.id);
     const previous = tails.get(key) ?? Promise.resolve();
     const id = header.id;
     const current: Promise<void> = previous
       .then(async () => {
         const snapshot = await ctx.sessionQuery.readSession(id);
+        if (reason === 'title' && !hasCommittedTurn(snapshot.events)) return;
         const rendered = renderSessionFromEvents(snapshot.events, snapshot.session);
         const { path, overwritten } = await writeRollout(rendered);
         if (overwritten) {
@@ -41,5 +68,12 @@ export function registerRolloutWriter(ctx: Context, { logger }: RolloutWriterDep
       }
     });
     return current;
+  };
+
+  return ctx.on('session/event', (session, event) => {
+    if (event.type !== 'turn/end' && event.type !== 'session/title') return;
+    const header = session.header;
+    if (!header.cwd || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0) return;
+    return queueWrite(session, event.type === 'turn/end' ? 'turn-end' : 'title');
   });
 }

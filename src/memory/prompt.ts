@@ -1,4 +1,5 @@
 import { SUMMARY_MAX_BYTES, SUMMARY_TARGET_BYTES, memoryBytes } from './store.ts'
+import { sanitizeProtocolText } from './security.ts'
 
 export const NO_CHANGES = 'NO_CHANGES'
 
@@ -6,6 +7,21 @@ export interface SummaryPromptInput {
   readonly summary: string
   readonly sessions: readonly { sessionId: string; occurredAt: number; text: string }[]
   readonly note?: string
+}
+
+const ATTRIBUTE_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '"': '&quot;',
+  '<': '&lt;',
+  '>': '&gt;',
+}
+
+function escapePromptTags(text: string): string {
+  return text.replace(/<\/?(?:current-summary|changed-sessions|session|user-note)(?![\w-])/gi, (token) => `&lt;${token.slice(1)}`)
+}
+
+function escapePromptAttribute(text: string): string {
+  return text.replace(/[&"<>]/g, (char) => ATTRIBUTE_ESCAPES[char] ?? char)
 }
 
 function systemPrompt(): string {
@@ -66,33 +82,34 @@ function systemPrompt(): string {
 
 export function buildSummaryPrompt(input: SummaryPromptInput): { system: string; user: string } {
   const summarySize = input.summary.trim() === '' ? '(empty)' : `${memoryBytes(input.summary)} bytes`
+  const summary = input.summary.trim() === '' ? '(empty)' : escapePromptTags(input.summary.trimEnd())
   const parts: string[] = [
     `Current summary: ${summarySize}; aim for ${SUMMARY_TARGET_BYTES} bytes, hard limit ${SUMMARY_MAX_BYTES} bytes.`,
     '',
     '<current-summary>',
-    input.summary.trim() === '' ? '(empty)' : input.summary.trimEnd(),
+    summary,
     '</current-summary>',
     '',
     '<changed-sessions>',
   ]
   for (const session of input.sessions) {
     parts.push(
-      `<session id="${session.sessionId}" at="${new Date(session.occurredAt).toISOString()}">`,
-      session.text.trimEnd(),
+      `<session id="${escapePromptAttribute(session.sessionId)}" at="${new Date(session.occurredAt).toISOString()}">`,
+      escapePromptTags(session.text.trimEnd()),
       '</session>',
       '',
     )
   }
   parts.push('</changed-sessions>')
   if (input.note !== undefined && input.note.trim() !== '') {
-    parts.push('', '<user-note>', input.note.trim(), '</user-note>')
+    parts.push('', '<user-note>', escapePromptTags(input.note.trim()), '</user-note>')
   }
   parts.push('', 'Return the complete revised summary now, or NO_CHANGES.')
   return { system: systemPrompt(), user: parts.join('\n') }
 }
 
 export function normalizeSummary(raw: string): string {
-  const content = raw.trim().replace(/^```[a-z]*\n([\s\S]*?)\n```$/i, '$1').trim()
+  const content = sanitizeProtocolText(raw).replace(/^```[a-z]*\n([\s\S]*?)\n```$/i, '$1').trim()
   if (content === '') {
     throw new Error('dsh-memory: the model returned no summary; nothing was written.')
   }
@@ -101,5 +118,8 @@ export function normalizeSummary(raw: string): string {
   if (bytes > SUMMARY_MAX_BYTES) {
     throw new Error(`dsh-memory: summary is ${bytes} bytes, over the ${SUMMARY_MAX_BYTES} byte limit; nothing was written.`)
   }
-  return content.endsWith('\n') ? content : content + '\n'
+  if (!/^# Project Memory Summary[ \t]*(?:\r?\n|$)/.test(content)) {
+    throw new Error('dsh-memory: the model returned a summary that does not start with "# Project Memory Summary"; nothing was written.')
+  }
+  return content + '\n'
 }

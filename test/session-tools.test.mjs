@@ -9,9 +9,10 @@ const user = (seq, text, kind = 'user') =>
 const assistant = (seq, text) =>
   ev(seq, 'assistant/message', { message: { content: [{ type: 'text', text }] } });
 
-function makeContext({ records = [], titles = {}, snapshots = {} } = {}) {
+function makeContext({ records = [], titles = {}, snapshots = {}, listDelayMs = 0, titleDelayMs = 0 } = {}) {
   const tools = new Map();
-  const state = { listCalls: 0, titleCalls: [] };
+  const state = { listCalls: 0, titleCalls: [], listCallsWithSignal: [], titleCallsWithSignal: [] };
+  const delay = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
   const ctx = {
     tools: {
       register(def) {
@@ -20,8 +21,10 @@ function makeContext({ records = [], titles = {}, snapshots = {} } = {}) {
       },
     },
     sessionQuery: {
-      async listSessions() {
+      async listSessions(...args) {
         state.listCalls++;
+        state.listCallsWithSignal.push(args[0]);
+        if (listDelayMs > 0) await delay(listDelayMs);
         return records;
       },
       async readSession(id) {
@@ -33,8 +36,10 @@ function makeContext({ records = [], titles = {}, snapshots = {} } = {}) {
           events: snap.events,
         };
       },
-      async readTitleSnapshots(ids) {
+      async readTitleSnapshots(ids, signal) {
         state.titleCalls.push([...ids]);
+        state.titleCallsWithSignal.push(signal);
+        if (titleDelayMs > 0) await delay(titleDelayMs);
         return ids.map((id) => {
           const title = titles[String(id)];
           if (title instanceof Error) return { sessionId: id, status: 'rejected', reason: title };
@@ -50,8 +55,8 @@ function makeContext({ records = [], titles = {}, snapshots = {} } = {}) {
   return { ctx, tools, state };
 }
 
-const exec = (agentId = 'caller-1') => ({
-  signal: new AbortController().signal,
+const exec = (agentId = 'caller-1', signal = new AbortController().signal) => ({
+  signal,
   agent: { id: agentId },
 });
 const render = (tool, value) => tool.output.render({}, value).map((b) => b.text).join('\n');
@@ -265,6 +270,47 @@ test('session list can include subagents and filter by cwd', async () => {
   assert.deepEqual(both.sessions.map((s) => s.sessionId), ['d', 'a', 'c']);
 });
 
+test('session list rejects unknown arguments alphabetically', async () => {
+  const { ctx, tools, state } = makeContext({ records: [] });
+  registerSessionListTool(ctx);
+  const tool = tools.get('session_list');
+  await assert.rejects(
+    () => tool.execute({ includeSubagent: true, zzz: 1, aaa: 2 }, exec()),
+    /session_list: unknown argument\(s\): aaa, includeSubagent, zzz/,
+  );
+  assert.equal(state.listCalls, 0);
+});
+
+test('session list forwards the signal and abort settles quickly while listing', async () => {
+  const { ctx, tools, state } = makeContext({ records: [record('a', 1000)], listDelayMs: 400 });
+  registerSessionListTool(ctx);
+  const tool = tools.get('session_list');
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = tool.execute({}, exec('caller-1', controller.signal));
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, /The listing was cancelled\./);
+  assert.ok(Date.now() - started < 200);
+  assert.equal(state.listCallsWithSignal[0], controller.signal);
+});
+
+test('session list forwards the signal and abort settles quickly while resolving titles', async () => {
+  const { ctx, tools, state } = makeContext({
+    records: [record('a', 1000)],
+    titles: { a: 'Title' },
+    titleDelayMs: 400,
+  });
+  registerSessionListTool(ctx);
+  const tool = tools.get('session_list');
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = tool.execute({}, exec('caller-1', controller.signal));
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, /The listing was cancelled\./);
+  assert.ok(Date.now() - started < 200);
+  assert.equal(state.titleCallsWithSignal[0], controller.signal);
+});
+
 test('session list paginates with offset and limit', async () => {
   const { records, titles } = listFixture();
   const { ctx, tools } = makeContext({ records, titles });
@@ -382,6 +428,12 @@ test('index apply registers the three session tools and dispose cleans up', asyn
   assert.equal(ctx.llm, undefined);
   index.apply(ctx);
   assert.deepEqual([...tools.keys()].sort(), ['session_list', 'session_send', 'session_transcript_read']);
+  assert.equal(tools.get('session_list').host, 'independent');
+  assert.equal(tools.get('session_transcript_read').host, 'independent');
+  assert.equal(tools.get('session_send').host, 'independent');
+  assert.equal(tools.get('session_send').isConcurrencySafe, undefined);
+  assert.equal(tools.get('session_list').isConcurrencySafe({}), true);
+  assert.equal(tools.get('session_transcript_read').isConcurrencySafe({}), true);
   cleanup();
   assert.equal(tools.size, 0);
   assert.ok(ons.length >= 2);

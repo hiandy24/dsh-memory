@@ -11,6 +11,7 @@ export const EVIDENCE_CONCLUSION_CHARS = 2_000
 const MAX_FILE_BYTES = 64 * 1024 * 1024
 const FOLD_OPEN = /^<details><summary>\d+ previous messages?<\/summary>$/
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
+const USER_MARKER = '<!-- dsh-memory:user -->'
 
 export interface RolloutCandidate {
   readonly sessionId: string
@@ -36,11 +37,64 @@ function canonicalName(candidate: RolloutCandidate): string {
   return `${stamp}-${key}.md`
 }
 
-function visibleText(body: string): string {
-  const out: string[] = []
+function isUserMarkerAt(lines: readonly string[], index: number): boolean {
+  return lines[index] === USER_MARKER && (lines[index + 1]?.startsWith('>') ?? false)
+}
+
+function hasUserMarker(body: string): boolean {
+  const lines = body.split('\n')
   let folded = false
   let fence: string | undefined
-  for (const line of body.split('\n')) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] as string
+    if (folded) {
+      if (fence !== undefined) {
+        if (line.trimStart().startsWith(fence)) fence = undefined
+        continue
+      }
+      const foldedFence = FENCE.exec(line)
+      if (foldedFence) {
+        fence = foldedFence[1] as string
+        continue
+      }
+      if (line === '</details>') folded = false
+      continue
+    }
+    if (fence !== undefined) {
+      if (line.trimStart().startsWith(fence)) fence = undefined
+      continue
+    }
+    const fenceMatch = FENCE.exec(line)
+    if (fenceMatch) {
+      fence = fenceMatch[1] as string
+      continue
+    }
+    if (isUserMarkerAt(lines, index)) return true
+    if (FOLD_OPEN.test(line)) {
+      folded = true
+      continue
+    }
+  }
+  return false
+}
+
+interface EvidenceLine {
+  readonly text: string
+  readonly user: boolean
+  readonly stop: boolean
+}
+
+function scanVisible(body: string, markerMode: boolean): EvidenceLine[] {
+  const entries: EvidenceLine[] = []
+  let folded = false
+  let fence: string | undefined
+  let markerUserBlock = false
+  const push = (line: string, user: boolean, stop: boolean): void => {
+    entries.push({ text: line, user, stop })
+  }
+  const lines = body.split('\n')
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index] as string
     if (folded) {
       // Fence tracking must continue inside folds: a </details> line inside
       // a fenced tool result is content, not the fold's closing tag.
@@ -57,30 +111,48 @@ function visibleText(body: string): string {
       continue
     }
     if (fence !== undefined) {
-      out.push(line)
+      if (markerMode) push(line, false, false)
+      else push(line, line.startsWith('>'), line.startsWith('>'))
       if (line.trimStart().startsWith(fence)) fence = undefined
       continue
     }
     const fenceMatch = FENCE.exec(line)
     if (fenceMatch) {
       fence = fenceMatch[1] as string
-      out.push(line)
+      markerUserBlock = false
+      if (markerMode) push(line, false, false)
+      else push(line, line.startsWith('>'), line.startsWith('>'))
+      continue
+    }
+    if (markerMode && isUserMarkerAt(lines, index)) {
+      markerUserBlock = true
+      push(line, false, true)
       continue
     }
     if (FOLD_OPEN.test(line)) {
       folded = true
+      markerUserBlock = false
       continue
     }
-    out.push(line)
+    if (markerMode && markerUserBlock && line.startsWith('>')) {
+      push(line, true, true)
+      continue
+    }
+    if (markerMode) {
+      markerUserBlock = false
+      push(line, false, false)
+      continue
+    }
+    const isUser = line.startsWith('>')
+    push(line, isUser, isUser)
   }
-  return out.join('\n')
+  return entries
 }
 
-export function composeEvidence(visible: string): string {
-  const lines = visible.split('\n')
-  const all = lines
-    .filter((line) => line.startsWith('>'))
-    .map((line) => line.replace(/^>\s?/, ''))
+function composeEvidenceFromEntries(entries: readonly EvidenceLine[]): string {
+  const all = entries
+    .filter((entry) => entry.user)
+    .map((entry) => entry.text.replace(/^>\s?/, ''))
     .join('\n')
     .trimEnd()
   const userText = all.length <= EVIDENCE_USER_CHARS
@@ -89,11 +161,11 @@ export function composeEvidence(visible: string): string {
 
   const conclusionLines: string[] = []
   let size = 0
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i] as string
-    if (line.startsWith('>')) break
-    conclusionLines.push(line)
-    size += line.length + 1
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i] as EvidenceLine
+    if (entry.stop) break
+    conclusionLines.push(entry.text)
+    size += entry.text.length + 1
     if (size > EVIDENCE_CONCLUSION_CHARS) break
   }
   const conclusion = conclusionLines.reverse().join('\n').trim().slice(-EVIDENCE_CONCLUSION_CHARS)
@@ -105,6 +177,10 @@ export function composeEvidence(visible: string): string {
     '## Last assistant conclusion',
     conclusion === '' ? '(none captured)' : conclusion,
   ].join('\n')
+}
+
+export function composeEvidence(visible: string): string {
+  return composeEvidenceFromEntries(scanVisible(visible, hasUserMarker(visible)))
 }
 
 export async function readEvidence(candidate: RolloutCandidate): Promise<RolloutEvidence | undefined> {
@@ -173,7 +249,8 @@ export async function readEvidence(candidate: RolloutCandidate): Promise<Rollout
       throw new Error(`rollout: header mismatch for ${candidate.sessionId}`)
     }
     const body = lines.slice(4).join('\n')
-    const text = sanitizeProtocolText(redactSecrets(composeEvidence(visibleText(body))))
+    const visible = scanVisible(body, hasUserMarker(body))
+    const text = redactSecrets(sanitizeProtocolText(composeEvidenceFromEntries(visible)))
     return { text, hash: sha256Hex(text), mtimeMs: before.mtimeMs }
   } finally {
     await handle.close().catch(() => {})

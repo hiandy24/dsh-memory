@@ -3,6 +3,8 @@ import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
+export const USER_MARKER = '<!-- dsh-memory:user -->';
+
 export interface RolloutHeader {
   readonly id: string;
   readonly createdAt: number;
@@ -50,6 +52,12 @@ export function renderSessionFromEvents(
 ): RenderedSession {
   if (typeof header.cwd !== 'string' || !isAbsolute(header.cwd)) {
     throw new Error('Rollout requires an absolute session cwd');
+  }
+  if (/[\r\n]/.test(header.cwd)) {
+    throw new Error('Rollout requires a session cwd without CR/LF');
+  }
+  if (/[\r\n]/.test(header.id)) {
+    throw new Error('Rollout requires a session id without CR/LF');
   }
   const cwd: string = header.cwd;
   let title = header.id;
@@ -140,10 +148,49 @@ function fence(text: string, language = ''): string {
   return `${marker}${language}\n${text}\n${marker}`;
 }
 
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})/;
+const FOLD_OPEN_LINE = /^<details><summary>\d+ previous messages?<\/summary>$/;
+
+function safeToolName(name: string): string {
+  return name.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/`/g, "'");
+}
+
+function neutralizeStructuralLine(line: string): string {
+  if (line === USER_MARKER || line === '</details>' || FOLD_OPEN_LINE.test(line)) {
+    return line.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  return line;
+}
+
+function neutralizeAssistantText(text: string): string {
+  let fenceMarker: string | undefined;
+  const lines: string[] = [];
+  for (const line of text.split('\n')) {
+    if (fenceMarker !== undefined) {
+      lines.push(line);
+      if (line.trimStart().startsWith(fenceMarker)) fenceMarker = undefined;
+      continue;
+    }
+    const fenceMatch = FENCE_LINE.exec(line);
+    if (fenceMatch) {
+      fenceMarker = fenceMatch[1] as string;
+      lines.push(line);
+      continue;
+    }
+    lines.push(neutralizeStructuralLine(line));
+  }
+  // Unclosed model code fences would otherwise swallow hints/evidence from
+  // following turns when the rollout is read back.
+  if (fenceMarker !== undefined) {
+    lines.push(fenceMarker);
+  }
+  return lines.join('\n');
+}
+
 type ToolSegment = Extract<Segment, { kind: 'tool' }>;
 
 function toolSection(segment: ToolSegment): string {
-  const parts: string[] = [`**Tool: \`${segment.name}\`**`];
+  const parts: string[] = [`**Tool: \`${safeToolName(segment.name)}\`**`];
   if (segment.args.trim()) {
     let rendered = segment.args;
     try {
@@ -181,18 +228,18 @@ export function renderMarkdown(session: RenderedSession): string {
       if (segment.kind === 'user') {
         flushFolded();
         turnSections.push(
-          segment.text
+          `${USER_MARKER}\n${segment.text
             .split('\n')
             .map((line) => (line ? `> ${line}` : '>'))
-            .join('\n'),
+            .join('\n')}`,
         );
       } else if (isLast && segment.kind === 'assistant' && !segment.hasToolCalls) {
         flushFolded();
-        turnSections.push(segment.text);
+        turnSections.push(neutralizeAssistantText(segment.text));
       } else if (segment.kind === 'tool') {
         folded.push(toolSection(segment));
       } else {
-        folded.push(segment.text);
+        folded.push(neutralizeAssistantText(segment.text));
       }
     });
     flushFolded();
@@ -269,6 +316,12 @@ export async function writeRollout(
 ): Promise<{ path: string; bytes: number; overwritten: boolean }> {
   if (typeof session.cwd !== 'string' || !isAbsolute(session.cwd)) {
     throw new Error('Rollout requires an absolute session cwd');
+  }
+  if (/[\r\n]/.test(session.cwd)) {
+    throw new Error('Rollout requires a session cwd without CR/LF');
+  }
+  if (/[\r\n]/.test(session.sessionId)) {
+    throw new Error('Rollout requires a session id without CR/LF');
   }
   const dir = join(session.cwd, '.dsh', 'rollouts');
   await mkdir(dir, { recursive: true, mode: 0o700 });

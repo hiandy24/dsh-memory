@@ -1,9 +1,10 @@
+import { rm } from 'node:fs/promises'
 import type { Logger } from '@deepseek-ai/cordis'
 import type { SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import { requestText, type LlmRoute } from './llm.ts'
 import { NO_CHANGES, buildSummaryPrompt, normalizeSummary } from './prompt.ts'
 import { readEvidence, type RolloutCandidate } from './rollout.ts'
-import { redactSecrets } from './security.ts'
+import { redactSecrets, sanitizeAndRedact } from './security.ts'
 import {
   SUMMARY_MAX_BYTES,
   SUMMARY_TARGET_BYTES,
@@ -69,6 +70,7 @@ async function topLevelSessions(input: RunInput, storeKey: string): Promise<Roll
 }
 
 async function runOnce(input: RunInput): Promise<RunResult> {
+  input.signal.throwIfAborted()
   const store = storeFor(input.cwd)
   const state = await readState(store)
   const summary = await readSummary(store)
@@ -104,7 +106,7 @@ async function runOnce(input: RunInput): Promise<RunResult> {
 
   changed.sort((l, r) => r.mtime - l.mtime)
   const selected = changed.slice(0, MAX_SESSIONS_PER_RUN)
-  const note = input.note === undefined ? '' : redactSecrets(input.note.trim())
+  const note = input.note === undefined ? '' : sanitizeAndRedact(input.note)
 
   if (selected.length === 0 && note === '') {
     return { summaryBytes: memoryBytes(summary), changed: 0, skipped, noChange: true }
@@ -136,6 +138,8 @@ async function runOnce(input: RunInput): Promise<RunResult> {
         output = NO_CHANGES
         break
       }
+      // normalizeSummary already sanitized protocol/invisible text, so
+      // redaction runs after sanitization and keeps the trailing newline.
       const redacted = redactSecrets(normalized)
       const bytes = memoryBytes(redacted)
       if (bytes > SUMMARY_MAX_BYTES) {
@@ -153,6 +157,7 @@ async function runOnce(input: RunInput): Promise<RunResult> {
   if (output === undefined) {
     throw new Error('dsh-memory: no summary produced')
   }
+  input.signal.throwIfAborted()
 
   const next: MemoryState = { version: 1, sessions: { ...state.sessions } }
   const at = (input.now ?? Date.now)()
@@ -166,7 +171,26 @@ async function runOnce(input: RunInput): Promise<RunResult> {
   }
 
   await writeSummary(store, output)
-  await writeState(store, next)
+  try {
+    await writeState(store, next)
+  } catch (error) {
+    // Publishing the summary first keeps evidence from being marked consumed
+    // when the summary write fails. If the state publish fails after that,
+    // restore the previous summary so the run remains fail-closed.
+    try {
+      if (summary === '') {
+        await rm(store.summaryPath, { force: true })
+      } else {
+        await writeSummary(store, summary)
+      }
+    } catch (rollbackError) {
+      input.logger.warn(
+        'dsh-memory: failed to restore the previous memory summary after a state write failure: %s',
+        errorMessage(rollbackError),
+      )
+    }
+    throw error
+  }
   input.logger.info('dsh-memory: merged %d session(s) into %s', selected.length, store.summaryPath)
   return { summaryBytes: memoryBytes(output), changed: selected.length, skipped, noChange: false }
 }

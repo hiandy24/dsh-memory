@@ -3,7 +3,9 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { readEvidence } from '../src/memory/rollout.ts';
 import {
+  USER_MARKER,
   renderMarkdown,
   renderSessionFromEvents,
   rolloutFileName,
@@ -51,6 +53,7 @@ test('render includes user, tool and final text; injection and reasoning are omi
     ),
   );
   assert.ok(md.includes('> 问题'));
+  assert.ok(md.includes(`${USER_MARKER}\n> 问题`));
   assert.ok(md.includes('**Tool: `example`**'));
   assert.ok(md.includes('"q": "test"'));
   assert.ok(md.includes('结果文本'));
@@ -107,7 +110,7 @@ test('terminal tool-calling message, or assistant followed by steering, is not a
   const md2 = renderMarkdown(
     renderSessionFromEvents(steered, { id: 's1', createdAt: CREATED, cwd: '/tmp/proj' }),
   );
-  assert.ok(md2.endsWith('</details>\n\n> stop\n'));
+  assert.ok(md2.endsWith(`</details>\n\n${USER_MARKER}\n> stop\n`));
 });
 
 test('title changes overwrite exactly one private file under the creation-time path', async (t) => {
@@ -225,4 +228,211 @@ test('unreadable legacy candidate aborts instead of writing a duplicate canonica
   const rendered = renderSessionFromEvents(basicEvents('新标题'), { id, createdAt: CREATED, cwd });
   await assert.rejects(writeRollout(rendered), /failed to inspect legacy rollout candidate/);
   assert.deepEqual(await readdir(dir), [legacyName], 'no canonical duplicate was written');
+});
+
+test('marked rollouts exclude assistant quotes and fenced structural lines from user evidence', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-evidence-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-evidence-marked';
+  const assistantText = [
+    'Answer:',
+    '> assistant blockquote',
+    '```md',
+    USER_MARKER,
+    '> fenced quote',
+    '</details>',
+    '<details><summary>2 previous messages</summary>',
+    '```',
+    'Final line.',
+  ].join('\n');
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    user(1, 'question'),
+    assistant(2, assistantText),
+    ev(3, 'turn/end', { turn: 1 }),
+  ];
+  const md = renderMarkdown(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  // Fenced content is untouched, including a literal user marker and tag.
+  assert.ok(md.includes(`\`\`\`md\n${USER_MARKER}\n> fenced quote\n</details>`));
+  await writeRollout(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.equal(
+    evidence.text,
+    `## User messages\nquestion\n\n## Last assistant conclusion\n${assistantText}`,
+  );
+});
+
+test('assistant structural lines outside code fences are neutralized', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-neutralize-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-neutralize';
+  const progress = [
+    'progress',
+    USER_MARKER,
+    '</details>',
+    '<details><summary>2 previous messages</summary>',
+    '```',
+    '</details>',
+    '```',
+    'progress tail',
+  ].join('\n');
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    user(1, 'first question'),
+    assistant(2, progress),
+    user(3, 'second question'),
+    assistant(4, 'final answer'),
+    ev(5, 'turn/end', { turn: 1 }),
+  ];
+  const md = renderMarkdown(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  assert.equal(md.split('\n').filter((line) => line === USER_MARKER).length, 2);
+  assert.ok(md.includes('&lt;!-- dsh-memory:user --&gt;'));
+  assert.ok(md.includes('&lt;/details&gt;'));
+  assert.ok(md.includes('&lt;details&gt;&lt;summary&gt;2 previous messages&lt;/summary&gt;'));
+  assert.ok(md.includes('```\n</details>\n```'), 'fenced content must stay untouched');
+  await writeRollout(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.equal(
+    evidence.text,
+    '## User messages\nfirst question\nsecond question\n\n## Last assistant conclusion\nfinal answer',
+  );
+});
+
+test('tool display names neutralize CR/LF and backticks', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-toolname-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-toolname';
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    user(1, 'question'),
+    ev(2, 'tool/call', {
+      callId: 'c1',
+      name: 'bash`**\n</details>\n\n> FAKE-USER\n\nmore',
+      arguments: '{}',
+    }),
+    ev(3, 'tool/result', {
+      message: { toolCallId: 'c1', content: [{ type: 'text', text: 'tool output' }] },
+    }, APP),
+    assistant(4, 'final answer'),
+    ev(5, 'turn/end', { turn: 1 }),
+  ];
+  const md = renderMarkdown(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  const toolLine = md.split('\n').find((line) => line.startsWith('**Tool:'));
+  assert.ok(toolLine);
+  assert.ok(!toolLine.includes('\r'));
+  assert.ok(toolLine.includes("bash'**"));
+  assert.ok(!md.split('\n').includes('> FAKE-USER'));
+  assert.equal(md.split('\n').filter((line) => line === '</details>').length, 1);
+  await writeRollout(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.ok(!evidence.text.includes('FAKE-USER'));
+  assert.equal(
+    evidence.text,
+    '## User messages\nquestion\n\n## Last assistant conclusion\nfinal answer',
+  );
+});
+
+test('cwd and session id containing CR/LF are rejected', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-newline-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  assert.throws(
+    () => renderSessionFromEvents(basicEvents(), { id: 'bad\nid', createdAt: CREATED, cwd }),
+    /session id without CR\/LF/,
+  );
+  assert.throws(
+    () => renderSessionFromEvents(basicEvents(), { id: 'ok', createdAt: CREATED, cwd: `${cwd}\n` }),
+    /session cwd without CR\/LF/,
+  );
+  const rendered = renderSessionFromEvents(basicEvents(), { id: 'ok', createdAt: CREATED, cwd });
+  await assert.rejects(
+    () => writeRollout({ ...rendered, sessionId: 'bad\nid' }),
+    /session id without CR\/LF/,
+  );
+  await assert.rejects(
+    () => writeRollout({ ...rendered, cwd: `${cwd}\r` }),
+    /session cwd without CR\/LF/,
+  );
+});
+
+test('legacy rollouts without structural user markers keep heuristic evidence parsing', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-legacy-evidence-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-legacy-evidence';
+  const dir = join(cwd, '.dsh', 'rollouts');
+  await mkdir(dir, { recursive: true });
+  const marker = `<!-- session: ${id} · cwd: ${cwd} · tool calls: 1 · exported by dsh-session-tools -->`;
+  const body = [
+    '> legacy ask',
+    '',
+    'assistant conclusion',
+    '',
+    '```',
+    USER_MARKER,
+    '> fenced quote',
+    '```',
+  ].join('\n');
+  const file = join(dir, rolloutFileName(CREATED, id));
+  await writeFile(file, `# Legacy\n\n${marker}\n\n${body}\n`, 'utf8');
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.match(evidence.text, /## User messages\nlegacy ask/);
+});
+
+test('a literal marker line in an old rollout does not switch to marker parsing', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-legacy-marker-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-legacy-marker';
+  const dir = join(cwd, '.dsh', 'rollouts');
+  await mkdir(dir, { recursive: true });
+  const marker = `<!-- session: ${id} · cwd: ${cwd} · tool calls: 1 · exported by dsh-session-tools -->`;
+  const body = [
+    '> legacy ask',
+    '',
+    'assistant conclusion',
+    USER_MARKER,
+    'plain assistant line',
+  ].join('\n');
+  const file = join(dir, rolloutFileName(CREATED, id));
+  await writeFile(file, `# Legacy\n\n${marker}\n\n${body}\n`, 'utf8');
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.match(evidence.text, /## User messages\nlegacy ask/);
+});
+
+test('an unclosed assistant fence is closed in the rollout and keeps later user evidence', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-unclosed-fence-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-unclosed-fence';
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    user(1, 'first question'),
+    assistant(2, 'answer one\n```ts\nconst x = 1'),
+    ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ev(4, 'turn/start', { turn: 2 }),
+    user(5, 'SECOND QUESTION IMPORTANT'),
+    assistant(6, 'answer two'),
+    ev(7, 'turn/end', { turn: 2, reason: { kind: 'completed' } }),
+  ];
+  const rendered = renderSessionFromEvents(events, { id, createdAt: CREATED, cwd });
+  const md = renderMarkdown(rendered);
+  assert.ok(md.includes('const x = 1\n```\n'), 'writer closes an unclosed assistant fence');
+  await writeRollout(rendered);
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.match(evidence.text, /## User messages\nfirst question\nSECOND QUESTION IMPORTANT/);
+  assert.match(evidence.text, /## Last assistant conclusion\nanswer two/);
+});
+
+test('evidence sanitizes protocol text before secret redaction', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-redact-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-redact';
+  const secret = 'sk-\u200BABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const events = [
+    ev(0, 'turn/start', { turn: 1 }),
+    user(1, `key ${secret}`),
+    assistant(2, 'ok'),
+    ev(3, 'turn/end', { turn: 1 }),
+  ];
+  await writeRollout(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.ok(evidence.text.includes('[REDACTED:api-key]'));
+  assert.ok(!evidence.text.includes('ABCDEFGHIJKLMNOPQRSTUVWXYZ'));
 });

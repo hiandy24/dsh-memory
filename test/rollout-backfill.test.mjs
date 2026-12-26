@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'backfill-rollouts.mjs');
+const BUILT_CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'backfill-rollouts.js');
 const CREATED = Date.UTC(2026, 10, 24, 7, 26, 31);
 const APP = { surfaceOp: 'append' };
 
@@ -290,4 +291,54 @@ test('explicit null delegationDepth is an invalid header, not a missing depth', 
   assert.equal(report.failures[0].sessionId, 'null-depth');
   assert.match(report.failures[0].error, /invalid or mismatched v4 session header/);
   assert.equal((await rolloutFiles(cwd)).length, 0);
+});
+
+test('built lib CLI runs from a node_modules layout and decodes multi-frame zstd', async (t) => {
+  assert.ok(
+    existsSync(BUILT_CLI),
+    `missing built CLI at ${BUILT_CLI}; run npm run build (npm run check builds before test)`,
+  );
+  assert.ok(existsSync(`${BUILT_CLI}.map`), `missing built CLI source map at ${BUILT_CLI}.map`);
+
+  const base = await mkdtemp(join(tmpdir(), 'dsh-backfill-built-'));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const libDir = join(base, 'node_modules', '@hiandy24', 'dsh-memory', 'lib');
+  await mkdir(libDir, { recursive: true });
+  const cli = join(libDir, 'backfill-rollouts.js');
+  await copyFile(BUILT_CLI, cli);
+  await copyFile(`${BUILT_CLI}.map`, `${cli}.map`);
+
+  const home = join(base, 'home');
+  const root = join(home, 'sessions');
+  const cwd = join(base, 'proj');
+  await mkdir(cwd, { recursive: true });
+  await writeRegistry(home, validRegistry([]));
+
+  // A real DSH log is a concatenation of zstd frames; split at the header line to
+  // make sure the CLI decodes every frame instead of only the first one.
+  const dir = join(root, '--proj--', 'multi-frame');
+  await mkdir(dir, { recursive: true });
+  const header = { type: 'session', version: 4, id: 'multi-frame', createdAt: CREATED, cwd, isSeeded: false };
+  const text = [
+    JSON.stringify(header),
+    ...eventsFor('multi-frame question').map((event) => JSON.stringify(event)),
+  ].join('\n') + '\n';
+  const split = text.indexOf('\n') + 1;
+  await writeFile(
+    join(dir, 'session.v4.jsonl.zstd'),
+    Buffer.concat([zstdCompressSync(text.slice(0, split)), zstdCompressSync(text.slice(split))]),
+  );
+
+  const result = spawnSync(process.execPath, [cli, '--root', root], {
+    encoding: 'utf8',
+    env: { ...process.env, DSH_HOME: home, HOME: base },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.written, 1);
+  assert.equal(report.skipped, 0);
+  assert.equal(report.failed, 0);
+  const files = await rolloutFiles(cwd);
+  assert.equal(files.length, 1);
+  assert.match(await readFile(join(cwd, '.dsh', 'rollouts', files[0]), 'utf8'), /multi-frame question/);
 });

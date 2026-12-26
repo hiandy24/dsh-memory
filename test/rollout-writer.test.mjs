@@ -64,6 +64,18 @@ test('turn feed uses the Session header and rejects children and cwd-less sessio
   await listener(fakeSession(header('sub', cwd, { origin: 'subagent' })), turnEnd());
   await listener(fakeSession(header('nocwd', undefined)), turnEnd());
   await listener(
+    fakeSession(header('child', cwd, { delegationDepth: 1 })),
+    ev(2, 'session/title', { title: 'child title' }),
+  );
+  await listener(
+    fakeSession(header('sub', cwd, { origin: 'subagent' })),
+    ev(2, 'session/title', { title: 'sub title' }),
+  );
+  await listener(
+    fakeSession(header('nocwd', undefined)),
+    ev(2, 'session/title', { title: 'no cwd title' }),
+  );
+  await listener(
     fakeSession(header('top', cwd)),
     ev(1, 'turn/start', { turn: 1 }),
   );
@@ -163,4 +175,77 @@ test('query and filesystem failures are reported without poisoning subsequent tu
   assert.equal(files.length, 1);
   const content = await readFile(join(cwd, '.dsh', 'rollouts', files[0]), 'utf8');
   assert.ok(content.includes('question-3'));
+});
+
+test('a title event after turn/end refreshes the rollout through the same queue', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-writer-title-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const topHeader = header('top', cwd);
+  let title;
+  let reads = 0;
+  const { listener, logs } = makeWriter({
+    async readSession() {
+      reads++;
+      const events = [
+        ev(0, 'turn/start', { turn: 1 }),
+        ev(1, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'question' }] }, APP),
+        ev(2, 'assistant/message', { message: { content: [{ type: 'text', text: 'answer' }] } }, APP),
+        ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+        ...(title === undefined
+          ? []
+          : [
+            ev(4, 'compaction/end', { compactionId: 'standalone', turn: null }),
+            ev(5, 'session/title-llm-request', { titleProvider: 'test' }),
+            ev(6, 'session/title', { title }),
+          ]),
+      ];
+      return { session: topHeader, inheritedEventCount: 0, events };
+    },
+  });
+  await listener(fakeSession(topHeader), turnEnd(3));
+  const dir = join(cwd, '.dsh', 'rollouts');
+  const first = await readdir(dir);
+  assert.equal(first.length, 1);
+  assert.ok((await readFile(join(dir, first[0]), 'utf8')).startsWith('# top\n'));
+
+  title = 'Fresh title';
+  await listener(fakeSession(topHeader), ev(4, 'session/title', { title }));
+  const second = await readdir(dir);
+  assert.deepEqual(second, first);
+  assert.ok((await readFile(join(dir, second[0]), 'utf8')).startsWith('# Fresh title\n'));
+  assert.equal(reads, 2);
+  assert.equal(logs.filter(([level]) => level === 'warn').length, 0);
+});
+
+test('a title event during an open turn waits for turn/end', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-writer-open-title-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const topHeader = header('open-title', cwd);
+  let committed = false;
+  const { listener, logs } = makeWriter({
+    async readSession() {
+      const events = [
+        ev(0, 'turn/start', { turn: 1 }),
+        ev(1, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'question' }] }, APP),
+        ev(2, 'session/title', { title: 'Mid-turn title' }),
+        ...(committed
+          ? [
+            ev(3, 'assistant/message', { message: { content: [{ type: 'text', text: 'answer' }] } }, APP),
+            ev(4, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+          ]
+          : []),
+      ];
+      return { session: topHeader, inheritedEventCount: 0, events };
+    },
+  });
+  await listener(fakeSession(topHeader), ev(2, 'session/title', { title: 'Mid-turn title' }));
+  const dir = join(cwd, '.dsh', 'rollouts');
+  await assert.rejects(() => readdir(dir), /ENOENT/);
+
+  committed = true;
+  await listener(fakeSession(topHeader), turnEnd(4));
+  const files = await readdir(dir);
+  assert.equal(files.length, 1);
+  assert.ok((await readFile(join(dir, files[0]), 'utf8')).startsWith('# Mid-turn title\n'));
+  assert.equal(logs.filter(([level]) => level === 'warn').length, 0);
 });
