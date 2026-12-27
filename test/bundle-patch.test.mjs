@@ -15,7 +15,14 @@ test('bundle patch inserts only this package entries and leaves presets untouche
 
 test('persona template is shipped separately and keeps the model variable', () => {
   assert.match(persona, /\{\{model\}\}/);
-  assert.match(persona, /^# Personality$/m);
-  assert.match(persona, /^# Before you finish$/m);
+  for (const heading of [
+    'How to work',
+    'Autonomy and persistence',
+    'Writing and communication',
+    'Permission and external effects',
+    'Skills, tools, and context',
+  ]) {
+    assert.match(persona, new RegExp(`^# ${heading}$`, 'm'));
+  }
   assert.equal(patch.includes('You are a coding agent'), false);
 });
