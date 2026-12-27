@@ -1,7 +1,6 @@
 # dsh-memory bundle layer: this plugin only.
-# Persona is no longer bundled: copy PERSONA.md into the persona prefix of the
-# model preset you use (for example via a profile `preset-standard` override)
-# if you want the recommended alignment charter.
+# Persona is no longer bundled: PERSONA.md is an optional template for the
+# persona prefix of the model preset you use.
 - insert:
     - id: dsh-memory-session-tools
       name: '@hiandy24/dsh-memory'

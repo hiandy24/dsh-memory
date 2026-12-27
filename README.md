@@ -1,6 +1,6 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.4.1，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
+一个 DSH host-only 插件包（v1.4.2，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
 两部分能力。`engines.dsh` 为 `>=0.3.0-rc.1 <0.5.0-0`（在 0.3.0-rc.4 与 0.4.0-rc.1 的发布包上验证过 typecheck 与测试）。
 本包不修改任何预设；推荐的人格模板见 [PERSONA.md](PERSONA.md)。
 
@@ -55,8 +55,7 @@ Rollout Markdown 可能含敏感工具参数/结果——不要提交 rollout �
 
 本包不修改任何预设 persona。仓库随附 [PERSONA.md](PERSONA.md) 作为推荐的人格章程：
 通过替换模型预设（例如 `standard`）的 persona prefix 应用它，可以获得更好的对齐能力。
-应用时请参考 DSH 的预设覆盖规则（`preset-standard` 覆盖会整份替换预设配置，需保留
-shipped 的完整插件列表；DSH 升级后需要重新同步）。
+是否采用以及如何应用到所选预设，由用户自行决定（参见 DSH 的预设配置文档）。
 
 ## 开发
 
