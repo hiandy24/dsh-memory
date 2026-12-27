@@ -1,28 +1,24 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.4.2，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
-两部分能力。`engines.dsh` 为 `>=0.3.0-rc.1 <0.5.0-0`（在 0.3.0-rc.4 与 0.4.0-rc.1 的发布包上验证过 typecheck 与测试）。
+一个 DSH host-only 插件包（v1.4.3，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
+两部分能力。`engines.dsh` 为 `>=0.3.0-rc.1 <0.5.0-0`（在 0.3.0-rc.4 与 0.4.0-rc.1 的发布包上验证过 typecheck 与测试；当前运行环境 0.4.0-rc.1 已验证激活）。
 本包不修改任何预设；推荐的人格模板见 [PERSONA.md](PERSONA.md)。
 
 ## 要解决的问题
 
-DSH 自带的会话检索是整词/短语匹配（SQLite FTS5，`unicode61` 分词）：英文整词和
-短语尚可，但对中文支持不好——中文没有词间空格，按字面子串检索（只记得一句话的
-片段、或半个标识符时）基本命不中；而且这项检索在部分部署中可能不可用。与此同时，
-新会话默认不知道过去会话做过什么、定下过什么规矩，背景只能靠人重新交代。
+DSH 0.3 的会话检索依赖 SQLite FTS5（`unicode61` 分词），按整词/短语匹配：英文整词和短语尚可，但中文没有词间空格，按字面子串检索（只记得一句话的片段、或半个标识符时）基本命不中，而且部分部署默认不开启。DSH 0.4 新增 `ctx.sessionSearch`（`session-search-sqlite`）：侧边栏默认可用，支持折叠后的任意子串（含中文）；但默认配置下面向模型的搜索工具仍在默认关闭的实验 bundle `@deepseek-ai/dsh-experimental-session-search` 里，且工具结果默认不进索引。无论哪个版本，新会话默认不知道过去会话做过什么、定下过什么规矩，背景只能靠人重新交代。
 
 本包用两级记忆配合原生检索来解决这个问题：
 
 1. **提取对话、留下原文**：每个顶层会话在每次回合结束时被渲染为可读的 Markdown
    rollout（真人消息与最终回复保留展示，工具过程折叠），写入
-   `<cwd>/.dsh/rollouts/`。这份 rollout 是权威记录；随附的 transcript 工具按字面
-   子串检索（含中文片段）并提供 turn 级大纲。
+   `<cwd>/.dsh/rollouts/`。对记忆摘要而言，rollout 是权威记录（更上游的原始会话日志
+   由 DSH 持久化）；随附的 transcript 工具按字面子串检索（含中文片段）并提供 turn 级大纲。
 2. **构建记忆（含索引关键词）**：后台把变化了的 rollout 合并成一份不超过硬上限
    12 KB（目标 10 KB）的有损索引摘要，条目保留关键字符串（路径、命令、人名、
    用户原话措辞）充当索引关键词。新会话首步注入这份摘要，模型据此判断自己缺什么
    背景，再到 rollout 原文里按字面子串检索定位——这对中文片段和英文词、标识符
-   片段同样适用；原生 session search 只在需要元数据筛选等细节时补充。摘要与 rollout 冲突时
-   以 rollout 为准。
+   片段同样适用；官方 session search 在可用时可作补充。摘要与 rollout 冲突时以 rollout 为准。
 
 **会话工具与 rollout 维护**
 - `session_list` — 列出逻辑会话（live + persisted），新在前，可选标题。
@@ -34,15 +30,11 @@ DSH 自带的会话检索是整词/短语匹配（SQLite FTS5，`unicode61` 分�
   渲染为可读 Markdown 写入 `<cwd>/.dsh/rollouts/`。
 - **Archive sync**：按 workspace 归档集在 `.dsh/rollouts/` 与 `.dsh/rollouts-archived/`
   之间移动 rollout 文件（只移不删）；启动、回合结束以及归档/取消归档事件都会触发同步。
-- **Backfill CLI**（在已安装的包目录运行）：`node lib/backfill-rollouts.js [--root <sessionsRoot>]
-  [--workspace-registry <workspace.json>]` 离线回填历史会话 rollout（当前仅支持 v4
-  会话日志，旧格式会记入 `failures`）。源码 checkout 中可先用 `npm run build` 生成
-  `lib/`，或运行同样逻辑的 `node scripts/backfill-rollouts.mjs`。
+- **Backfill CLI**（在已安装的包目录运行）：`node lib/backfill-rollouts.js [--root <sessionsRoot>] [--workspace-registry <workspace.json>]`，离线回填历史会话 rollout（当前仅支持 v4 会话日志，旧格式会记入 `failures`；workspace 注册表支持 v2/v3）。源码目录中可先用 `npm run build` 生成 `lib/`，或运行同样逻辑的 `node scripts/backfill-rollouts.mjs`。
 
 **项目记忆**
-- 消费上游 rollout Markdown，把变化的会话合并成一份项目摘要（目标 10 KB，
-  硬上限 12 KB）
-  （`$DSH_HOME/memory/<projectKey>/memory_summary.md` + `state.json`），新会话首步注入冻结的
+- 消费上游 rollout Markdown，把变化的会话合并成一份项目摘要（目标 10 KB，硬上限 12 KB；存于
+  `$DSH_HOME/memory/<projectKey>/memory_summary.md` + `state.json`），新会话首步注入冻结的
   摘要快照；内部按文件契约协作，不改 rollout 文件。非目标见 [REQUIREMENTS.md](REQUIREMENTS.md)。
 - `memory_distill` — 后台合并入口（立即返回、无等待参数）；合并用 LLM 路由默认
   跟随会话默认模型（每次调用时读取 agent-default-model 配置，
@@ -61,12 +53,12 @@ Rollout Markdown 可能含敏感工具参数/结果——不要提交 rollout �
 
 ```bash
 npm install
-npm run check   # typecheck + build（esbuild bundle + tsc declarations）+ node --test
+npm run check   # typecheck + pretest build + node --test
 ```
 
-需要 Node ≥ 22.19.0。源码测试与源码 CLI 通过 Node 原生 TypeScript type-stripping
-直接 import `src/*.ts`；安装包内的 `lib/backfill-rollouts.js` 是构建后的纯 JS，
-不依赖 type stripping，也不依赖外部 `zstd` 命令。
+本包 `engines.node` 要求 Node ≥ 22.19.0；DSH 0.4 自身要求 Node `^24.22.3 || >=26.13.1`。
+源码测试与源码 CLI 借助 Node 原生 TypeScript type-stripping 直接 import `src/*.ts`；
+安装包内的 `lib/backfill-rollouts.js` 是构建后的纯 JS，不依赖 type stripping，也不依赖外部 `zstd` 命令。
 
 ## 安装前置条件（供执行安装的 agent 先核）
 
@@ -112,7 +104,7 @@ git 安装拉取的是源码，pnpm 会运行本包的 `prepare` 脚本构建 `l
 构建脚本，按报错提示把包键加入该 profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 后重跑。
 请只对可信来源授权，并用完整 commit SHA 钉住版本。
 
-### 一句话安装（把这段粘进 DSH 对话，交给 agent 做完并自检）
+### 给 agent 的安装清单（粘贴到 DSH 对话，做完并自检）
 
 ```text
 请把 DSH 插件 @hiandy24/dsh-memory 安装到 web profile，并逐条验收，不要装完就停：
@@ -125,8 +117,8 @@ git 安装拉取的是源码，pnpm 会运行本包的 `prepare` 脚本构建 `l
 3. 检查 $DSH_HOME/profiles/web/package.json：dependencies 含
    "@hiandy24/dsh-memory"，dsh.profile.bundles 含同名项；缺了就补登记（没有它
    patch 层不生效）。
-4. 再次 dump-config，确认含两行注册（dsh-memory 根入口与
-   @hiandy24/dsh-memory/memory 子入口）；
+4. 再次 dump-config，确认含两行注册（dsh-memory-session-tools 与
+   dsh-memory），并核对 @hiandy24/dsh-memory/memory 子入口；
    dump-config 只确认组合结果，不代表插件已激活，激活状态看 Plugins 页或
    plugin_manager 列表。
 5. 冒烟：调 session_list 应正常；工具列表出现 memory_distill 才算记忆入口
