@@ -1,9 +1,8 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.3.8，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
-两部分能力；安装本包同时会把随附的
-charter persona 设为 `standard` 预设的默认 persona（bundle patch 中的
-`preset-standard` 覆盖，插件列表与 shipped 一致，仅 persona 不同）。
+一个 DSH host-only 插件包（v1.4.0，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
+两部分能力。`engines.dsh` 为 `>=0.3.0-rc.1 <0.5.0-0`（在 0.3.0-rc.4 与 0.4.0-rc.1 的发布包上验证过 typecheck 与测试）。
+本包不修改任何预设；推荐的人格模板见 [PERSONA.md](PERSONA.md)。
 
 ## 要解决的问题
 
@@ -51,6 +50,13 @@ DSH 自带的会话检索是整词/短语匹配（SQLite FTS5，`unicode61` 分�
   `{ "provider": "...", "model": "..." }` 成对显式覆盖。
 
 Rollout Markdown 可能含敏感工具参数/结果——不要提交 rollout 文件。
+
+## Persona 模板（可选）
+
+本包不修改任何预设 persona。仓库随附 [PERSONA.md](PERSONA.md) 作为推荐的人格章程：
+通过替换模型预设（例如 `standard`）的 persona prefix 应用它，可以获得更好的对齐能力。
+应用时请参考 DSH 的预设覆盖规则（`preset-standard` 覆盖会整份替换预设配置，需保留
+shipped 的完整插件列表；DSH 升级后需要重新同步）。
 
 ## 开发
 
@@ -121,7 +127,7 @@ git 安装拉取的是源码，pnpm 会运行本包的 `prepare` 脚本构建 `l
    "@hiandy24/dsh-memory"，dsh.profile.bundles 含同名项；缺了就补登记（没有它
    patch 层不生效）。
 4. 再次 dump-config，确认含两行注册（dsh-memory 根入口与
-   @hiandy24/dsh-memory/memory 子入口）且 preset-standard 已被本包替换；
+   @hiandy24/dsh-memory/memory 子入口）；
    dump-config 只确认组合结果，不代表插件已激活，激活状态看 Plugins 页或
    plugin_manager 列表。
 5. 冒烟：调 session_list 应正常；工具列表出现 memory_distill 才算记忆入口

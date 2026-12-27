@@ -1,12 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import type {} from '@deepseek-ai/dsh-llm/types';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import type { SessionRecord } from '@deepseek-ai/dsh-session-query';
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import { untilAborted } from './abort.ts';
 import { isTopLevel, resolveTitles } from './listSessions.ts';
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'agent-message': {
       readonly kind: 'agent-message'

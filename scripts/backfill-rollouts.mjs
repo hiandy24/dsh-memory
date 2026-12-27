@@ -9,15 +9,16 @@ function archivedIdsFrom(file) {
   const registry = JSON.parse(readFileSync(file, 'utf8'));
   const state = registry?.global;
   const ids = state?.archivedSessionIds === undefined ? [] : state.archivedSessionIds;
+  const unitVersion = registry?.unit?.version;
   const valid =
     registry?.unit?.name === 'workspace' &&
-    registry?.unit?.version === 2 &&
+    (unitVersion === 2 || unitVersion === 3) &&
     state?.initialized === true &&
     Array.isArray(state?.workspaceIds) &&
     Array.isArray(ids) &&
     ids.every((id) => typeof id === 'string' && id.length > 0);
   if (!valid) {
-    throw new Error(`invalid/uninitialized workspace v2 archive registry: ${file}`);
+    throw new Error(`invalid/uninitialized workspace archive registry (v2/v3): ${file}`);
   }
   return new Set(ids);
 }

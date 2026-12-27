@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { Context, Logger } from '@deepseek-ai/cordis'
 import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm/types'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
 import { readSummary, storeFor } from './store.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     [kind: `plugin:${string}`]: { kind: `plugin:${string}` } & ContextFormed
   }

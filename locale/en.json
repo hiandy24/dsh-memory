@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-memory",
-    "description": "Session tools, rollout maintenance, per-project memory, and a bundled standard-preset persona — one install. Memory needs llm and workspaceRegistry services in the profile."
+    "description": "Session tools, rollout maintenance, and per-project memory in one install. Memory needs llm and workspaceRegistry services in the profile."
   }
 }

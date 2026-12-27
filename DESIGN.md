@@ -1,9 +1,8 @@
 # dsh-plugins 设计文档：dsh-memory（单包合并）
 
-> 运行环境：DSH `0.3.0-rc.4`、Node v24、npm 11。
-> 版本对齐：`@deepseek-ai/*` devDependencies 用 `0.3.0-rc.4`，
-> `@deepseek-ai/cordis` 用 `4.2.1`；`engines.dsh` 保留 `>=0.2.2-rc.1 <0.3.0`
-> （prerelease 语义下 0.3.0-rc.4 满足 `<0.3.0`）。
+> 运行环境：DSH `0.3.0-rc.4` / `0.4.0-rc.1`、Node v24、npm 11。
+> 版本对齐：`@deepseek-ai/*` devDependencies 用 `0.4.0-rc.1`，
+> `@deepseek-ai/cordis` 用 `4.3.0`；`engines.dsh` 为 `>=0.3.0-rc.1 <0.5.0-0`。
 
 ## 1. 目标
 
@@ -18,6 +17,9 @@
 合并方式是打包/入口合并；后续版本在不改变工具面与文件契约的前提下持续做健壮性修正，
 具体行为以源码与测试为准。记忆部分仍只通过 rollout Markdown 文件契约消费会话工具部分的产出。
 详细行为以源码与测试为准，本文件只记录总纲与对齐决策，不重复全文。
+
+Persona 不在插件内：项目根目录的 `PERSONA.md` 是可选人格模板，用户可自行将其
+替换进模型预设的 persona prefix（见 README），以获得更好的对齐能力。
 
 ## 2. 架构
 
@@ -56,15 +58,15 @@ Rollout Markdown 中每条用户消息前有一个隐藏标记 `<!-- dsh-memory:
 ```text
 dsh-plugins/             （包 dsh-memory 本身）
 ├── DESIGN.md            （本文）
-├── README.md / REQUIREMENTS.md（记忆部分非目标）/ LICENSE
+├── README.md / REQUIREMENTS.md（记忆部分非目标）/ PERSONA.md / LICENSE
 ├── src/index.ts         （根入口：会话工具与维护器，inject tools+sessionQuery）
 ├── src/memory-entry.ts  （./memory 子入口：注入/sweep/memory_distill，inject 四服务）
 ├── src/session/         {listSessions,readSession,sendSession,saveRollout,
 │                        rolloutWriter,backfill,archiveRollouts,abort}.ts
 ├── src/memory/          {inject,llm,prompt,rollout,run,security,store,tool}.ts
-├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/164 测试）
+├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/163 测试）
 └── locale/, memory/{locale,icon.svg}, icon.svg, build.mjs, tsconfig*.json,
-    cordis.patch.yml（两行注册 + preset-standard persona 覆盖）
+    cordis.patch.yml（两行注册，不修改预设）
 ```
 
 共同约定：`type: module`；build = esbuild（bundle、external 全部 npm 包、
@@ -82,7 +84,7 @@ ESM、node22 target、sourcemap、非 watch 时 minify；入口为 `lib/index.js
 `prepare`）；用 `plugin_manager install_bundle` 安装本目录
 （等价 `dsh plugin --profile web add <abs path>`），profile 出现
 `"@hiandy24/dsh-memory": "link:…"` 及对应 bundle（两行注册，
-`dsh-memory-session-tools` 与 `dsh-memory`，外加 persona 覆盖）。
+`dsh-memory-session-tools` 与 `dsh-memory`）。
 重启或 HMR 重载后生效；重启前征得用户同意。
 
 ## 6. 验收

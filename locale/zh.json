@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "dsh-memory",
-    "description": "会话工具、rollout 维护、项目记忆与随附的 standard 预设 persona，一次安装齐全。记忆功能需要 profile 提供 llm 与 workspaceRegistry 服务。"
+    "description": "会话工具、rollout 维护与项目记忆，一次安装齐全。记忆功能需要 profile 提供 llm 与 workspaceRegistry 服务。"
   }
 }
