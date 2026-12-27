@@ -273,7 +273,7 @@ test('an oversized reply is retried shorter instead of trimmed', async () => {
   await useHome()
   const cwd = await project()
   await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
-  const short = '# Project Memory Summary\n\n## General Tips\n- short\n'
+  const short = '# Project Memory Summary\n\n## Project Notes\n- short\n'
   const reply = (options) => (userTextOf(options).includes('rejected') ? short : 'x'.repeat(13000))
   const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply })
   const result = await updateMemory(runInput(ctx, cwd))
@@ -385,6 +385,8 @@ test('a note alone forces one merge even without changed rollouts', async () => 
   assert.match(userTextOf(calls[0]), /<user-note>\n记住：用中文\n<\/user-note>/)
   assert.match(calls[0].system, /A user note is authoritative/)
   assert.match(calls[0].system, /Preserve exact key strings verbatim/)
+  assert.match(calls[0].system, /## Project Notes/)
+  assert.doesNotMatch(calls[0].system, /## General Tips/)
   assert.ok((await readSummary(storeFor(cwd))).includes('用中文'))
   assert.equal(result.changed, 0)
 })
@@ -393,7 +395,7 @@ test('note and model output are redacted before persistence', async () => {
   await useHome()
   const cwd = await project()
   const secret = 'sk-abcdefghijklmnopqrstuvwxyz012345'
-  const reply = `# Project Memory Summary\n\n## General Tips\n- token ${secret}\n`
+  const reply = `# Project Memory Summary\n\n## Project Notes\n- token ${secret}\n`
   const { ctx, calls } = fakeContext([], { reply })
   await updateMemory(runInput(ctx, cwd, { note: `remember ${secret}` }))
   assert.equal(calls.length, 1)
@@ -821,7 +823,7 @@ test('an adopted visible snapshot does not freeze sweep state', async () => {
 
 test('a state publish failure restores the previous summary or removes a new one', async () => {
   await useHome()
-  const oldText = '# Project Memory Summary\n\n## General Tips\n- old\n'
+  const oldText = '# Project Memory Summary\n\n## Project Notes\n- old\n'
   for (const previous of [oldText, '', undefined]) {
     const cwd = await project()
     await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
@@ -894,7 +896,7 @@ test('sanitize runs before redaction for notes and model output', async () => {
   const cwd = await project()
   const secret = 'sk-abcdefghijklmnopqrstuvwxyz012345'
   const split = 'sk-abcdefgh\u200b' + 'ijklmnopqrstuvwxyz012345'
-  const reply = `# Project Memory Summary\n\n## General Tips\n- token ${split}\n`
+  const reply = `# Project Memory Summary\n\n## Project Notes\n- token ${split}\n`
   const { ctx, calls } = fakeContext([], { reply })
   const result = await updateMemory(runInput(ctx, cwd, { note: `remember ${split}` }))
   assert.equal(calls.length, 1)
@@ -903,7 +905,7 @@ test('sanitize runs before redaction for notes and model output', async () => {
   assert.ok(!prompt.includes('\u200b'))
   assert.ok(prompt.includes('[REDACTED:api-key]'))
   const summary = await readSummary(storeFor(cwd))
-  assert.equal(summary, '# Project Memory Summary\n\n## General Tips\n- token [REDACTED:api-key]\n')
+  assert.equal(summary, '# Project Memory Summary\n\n## Project Notes\n- token [REDACTED:api-key]\n')
   assert.equal(result.summaryBytes, Buffer.byteLength(summary))
 })
 
@@ -913,13 +915,13 @@ test('an invalid summary heading uses the retry path and succeeds when corrected
   await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
   const store = storeFor(cwd)
   const reply = (options) => userTextOf(options).includes('rejected')
-    ? '# Project Memory Summary\n\n## General Tips\n- fixed\n'
+    ? '# Project Memory Summary\n\n## Project Notes\n- fixed\n'
     : 'I cannot comply with that request.'
   const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply })
   const result = await updateMemory(runInput(ctx, cwd))
   assert.equal(calls.length, 2)
   assert.match(userTextOf(calls[1]), /does not start with "# Project Memory Summary"/)
-  const fixed = '# Project Memory Summary\n\n## General Tips\n- fixed\n'
+  const fixed = '# Project Memory Summary\n\n## Project Notes\n- fixed\n'
   assert.equal(await readFile(store.summaryPath, 'utf8'), fixed)
   assert.equal(result.summaryBytes, Buffer.byteLength(fixed))
 })
@@ -930,7 +932,7 @@ test('a persistently invalid summary heading keeps the old summary and state', a
   await putRollout(cwd, 'session-a', '> ask\n\nconclusion')
   const store = storeFor(cwd)
   await mkdir(store.root, { recursive: true })
-  const old = '# Project Memory Summary\n\n## General Tips\n- old\n'
+  const old = '# Project Memory Summary\n\n## Project Notes\n- old\n'
   await writeFile(store.summaryPath, old, 'utf8')
   const { ctx, calls } = fakeContext([session('session-a', cwd)], { reply: 'I cannot comply with that request.' })
   await assert.rejects(updateMemory(runInput(ctx, cwd)), /does not start with "# Project Memory Summary"/)

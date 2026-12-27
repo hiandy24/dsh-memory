@@ -1,6 +1,6 @@
 # dsh-memory
 
-一个 DSH host-only 插件包（v1.4.0，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
+一个 DSH host-only 插件包（v1.4.1，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
 两部分能力。`engines.dsh` 为 `>=0.3.0-rc.1 <0.5.0-0`（在 0.3.0-rc.4 与 0.4.0-rc.1 的发布包上验证过 typecheck 与测试）。
 本包不修改任何预设；推荐的人格模板见 [PERSONA.md](PERSONA.md)。
 
