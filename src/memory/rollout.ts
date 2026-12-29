@@ -1,4 +1,4 @@
-import { constants } from 'node:fs'
+import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
@@ -21,6 +21,7 @@ export interface RolloutCandidate {
 export interface RolloutEvidence {
   readonly text: string
   readonly hash: string
+  readonly fingerprint: string
   readonly mtimeMs: number
 }
 
@@ -187,16 +188,19 @@ export function composeEvidence(visible: string): string {
   return composeEvidenceFromEntries(scanVisible(visible, hasUserMarker(visible)))
 }
 
-export async function readEvidence(candidate: RolloutCandidate): Promise<RolloutEvidence | undefined> {
+export async function readEvidence(
+  candidate: RolloutCandidate,
+  consumed?: { hash: string; fingerprint?: string },
+): Promise<RolloutEvidence | undefined> {
   if (!isAbsolute(candidate.cwd) || !Number.isSafeInteger(candidate.createdAt)) {
     throw new Error('rollout: invalid candidate identity')
   }
   const dir = join(candidate.cwd, '.dsh', 'rollouts')
   const name = canonicalName(candidate)
   let file = join(dir, name)
-  let stat: Awaited<ReturnType<typeof lstat>> | undefined
+  let stat: BigIntStats | undefined
   try {
-    stat = await lstat(file)
+    stat = await lstat(file, { bigint: true })
   } catch {
     stat = undefined
   }
@@ -213,7 +217,7 @@ export async function readEvidence(candidate: RolloutCandidate): Promise<Rollout
     if (matches.length !== 1) return undefined
     file = join(dir, matches[0] as string)
     try {
-      stat = await lstat(file)
+      stat = await lstat(file, { bigint: true })
     } catch {
       return undefined
     }
@@ -223,25 +227,32 @@ export async function readEvidence(candidate: RolloutCandidate): Promise<Rollout
   }
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    const before = await handle.stat()
+    const before = await handle.stat({ bigint: true })
     if (
       !before.isFile()
-      || before.nlink !== 1
+      || before.nlink !== 1n
       || before.dev !== stat.dev
       || before.ino !== stat.ino
       || before.size > MAX_FILE_BYTES
     ) {
       throw new Error(`rollout: unsafe or oversized file for ${candidate.sessionId}`)
     }
+    // Bump the tag when extraction or redaction semantics change. Only trust
+    // metadata from the checked descriptor, bound to the consumed evidence.
+    const fingerprint = (hash: string) => sha256Hex(JSON.stringify([
+      'evidence-v1', candidate.sessionId, candidate.cwd, candidate.createdAt, file, hash,
+      `${before.dev}:${before.ino}:${before.size}:${before.ctimeNs}:${before.mtimeNs}`,
+    ]))
+    if (consumed?.fingerprint && consumed.fingerprint === fingerprint(consumed.hash)) return undefined
     const raw = await handle.readFile({ encoding: 'utf8' })
-    const after = await handle.stat()
+    const after = await handle.stat({ bigint: true })
     if (
       after.dev !== before.dev
       || after.ino !== before.ino
-      || after.nlink !== 1
+      || after.nlink !== 1n
       || after.size !== before.size
-      || after.ctimeMs !== before.ctimeMs
-      || after.mtimeMs !== before.mtimeMs
+      || after.ctimeNs !== before.ctimeNs
+      || after.mtimeNs !== before.mtimeNs
     ) {
       throw new Error(`rollout: file changed during read for ${candidate.sessionId}`)
     }
@@ -255,7 +266,8 @@ export async function readEvidence(candidate: RolloutCandidate): Promise<Rollout
     const body = lines.slice(4).join('\n')
     const visible = scanVisible(body, hasUserMarker(body))
     const text = redactSecrets(sanitizeProtocolText(composeEvidenceFromEntries(visible)))
-    return { text, hash: sha256Hex(text), mtimeMs: before.mtimeMs }
+    const hash = sha256Hex(text)
+    return { text, hash, fingerprint: fingerprint(hash), mtimeMs: Number(before.mtimeNs) / 1e6 }
   } finally {
     await handle.close().catch(() => {})
   }

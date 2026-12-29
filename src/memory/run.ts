@@ -46,6 +46,7 @@ interface ChangedSession {
   readonly occurredAt: number
   readonly text: string
   readonly hash: string
+  readonly fingerprint: string
 }
 
 function errorMessage(err: unknown): string {
@@ -77,11 +78,13 @@ async function runOnce(input: RunInput): Promise<RunResult> {
   const candidates = await topLevelSessions(input, store.key)
 
   let skipped = 0
+  let refreshed = false
   const changed: ChangedSession[] = []
   for (const candidate of candidates) {
+    const consumed = state.sessions[candidate.sessionId]
     let evidence: Awaited<ReturnType<typeof readEvidence>>
     try {
-      evidence = await readEvidence(candidate)
+      evidence = await readEvidence(candidate, consumed)
     } catch (err) {
       skipped++
       input.logger.warn('dsh-memory: rollout skipped for %s: %s', candidate.sessionId, errorMessage(err))
@@ -91,7 +94,9 @@ async function runOnce(input: RunInput): Promise<RunResult> {
       skipped++
       continue
     }
-    if (state.sessions[candidate.sessionId]?.hash === evidence.hash) {
+    if (consumed?.hash === evidence.hash) {
+      consumed.fingerprint = evidence.fingerprint
+      refreshed = true
       skipped++
       continue
     }
@@ -100,6 +105,7 @@ async function runOnce(input: RunInput): Promise<RunResult> {
       occurredAt: evidence.mtimeMs,
       text: evidence.text,
       hash: evidence.hash,
+      fingerprint: evidence.fingerprint,
     })
     // Full evidence can be large. Retain only the two newest candidates.
     changed.sort((l, r) => r.occurredAt - l.occurredAt)
@@ -110,6 +116,8 @@ async function runOnce(input: RunInput): Promise<RunResult> {
   const note = input.note === undefined ? '' : sanitizeAndRedact(input.note)
 
   if (selected.length === 0 && note === '') {
+    input.signal.throwIfAborted()
+    if (refreshed) await writeState(store, state)
     return { summaryBytes: memoryBytes(summary), changed: 0, skipped, noChange: true }
   }
 
@@ -129,7 +137,7 @@ async function runOnce(input: RunInput): Promise<RunResult> {
   const next: MemoryState = { version: 1, sessions: { ...state.sessions } }
   const at = (input.now ?? Date.now)()
   for (const item of selected) {
-    next.sessions[item.sessionId] = { hash: item.hash, at }
+    next.sessions[item.sessionId] = { hash: item.hash, at, fingerprint: item.fingerprint }
   }
 
   if (output === NO_CHANGES) {

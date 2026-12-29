@@ -21,7 +21,7 @@ export interface MemoryStore {
 
 export interface MemoryState {
   version: number
-  sessions: Record<string, { hash: string; at: number }>
+  sessions: Record<string, { hash: string; at: number; fingerprint?: string }>
 }
 
 export function dshHome(): string {
