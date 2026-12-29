@@ -8,7 +8,7 @@ import { apply } from '../src/memory-entry.ts'
 import { buildMemoryBlock, registerMemoryInjection } from '../src/memory/inject.ts'
 import { buildSummaryPrompt } from '../src/memory/prompt.ts'
 import { readEvidence } from '../src/memory/rollout.ts'
-import { updateMemory } from '../src/memory/run.ts'
+import { BATCH_CHARS, updateMemory } from '../src/memory/run.ts'
 import { readState, readSummary, storeFor } from '../src/memory/store.ts'
 
 const logger = { info() {}, warn() {}, debug() {}, error() {} }
@@ -183,13 +183,13 @@ test('evidence keeps user messages and the last conclusion, not narration', asyn
   assert.equal(await readEvidence({ sessionId: 'session-b', cwd, createdAt }), undefined)
 })
 
-test('evidence caps the user tail and the conclusion, and rejects header mismatches', async () => {
+test('evidence keeps the entire user text, caps the conclusion and rejects header mismatches', async () => {
   const cwd = await project()
   const userLines = Array.from({ length: 900 }, (_, i) => `> message ${i} ${'x'.repeat(20)}`)
   const body = `${userLines.join('\n')}\n\n${'y'.repeat(5000)}`
   const file = await putRollout(cwd, 'session-a', body)
   const evidence = await readEvidence({ sessionId: 'session-a', cwd, createdAt })
-  assert.ok(evidence.text.length <= 12000 + 2000 + 100, `evidence too long: ${evidence.text.length}`)
+  assert.ok(evidence.text.includes(userLines.map(line => line.slice(2)).join('\n')))
   assert.ok(evidence.text.includes('message 0'))
   assert.ok(evidence.text.includes('message 899'))
   assert.ok(evidence.text.endsWith('y'.repeat(2000)))
@@ -197,6 +197,59 @@ test('evidence caps the user tail and the conclusion, and rejects header mismatc
   const raw = await readFile(file, 'utf8')
   await writeFile(file, raw.replace('<!-- session: session-a ·', '<!-- session: other ·'), 'utf8')
   await assert.rejects(readEvidence({ sessionId: 'session-a', cwd, createdAt }), /header mismatch/)
+})
+
+test('long pasted messages cannot crowd out middle decisions, including middle-only edits', async () => {
+  await useHome()
+  const cwd = await project()
+  const marker = '<!-- dsh-memory:user -->\n> '
+  const body = ['a'.repeat(14000), '主要使用grep', 'b'.repeat(14000)].map(s => marker + s).join('\n\n')
+  const { ctx, calls } = fakeContext([session('session-a', cwd)])
+  await putRollout(cwd, 'session-a', body)
+  await updateMemory(runInput(ctx, cwd))
+  assert.equal(calls.length, 1)
+  assert.match(userTextOf(calls[0]), /next user message ---\n主要使用grep\n--- next user message/)
+  await putRollout(cwd, 'session-a', body.replace('主要使用grep', '优先检索原文'))
+  await updateMemory(runInput(ctx, cwd))
+  assert.match(userTextOf(calls[1]), /优先检索原文/)
+})
+
+test('oversized evidence is redacted before splitting and later NO_CHANGES preserves the draft', async () => {
+  await useHome()
+  const cwd = await project()
+  const secret = 'sk-' + 'k'.repeat(32)
+  const body = `> ${'a'.repeat(BATCH_CHARS - 25)} ${secret}${'😀'.repeat(19000)}最后的纠正\n\n结论`
+  await putRollout(cwd, 'session-a', body)
+  const draft = '# Project Memory Summary\n- decision\n'
+  let count = 0
+  const { ctx, calls } = fakeContext([session('session-a', cwd)], {
+    reply: () => ++count === 1 ? draft : 'NO_CHANGES',
+  })
+  await updateMemory(runInput(ctx, cwd, { note: '记住规则' }))
+  assert.equal(calls.length, 3)
+  const parts = calls.map(userTextOf)
+  assert.ok(parts.every(s => s.isWellFormed() && !s.includes('kkkk') && s.includes('记住规则')))
+  assert.equal(parts.join('').match(/😀/gu).length, 19000)
+  assert.ok(parts[0].includes('[REDACT') && parts[1].includes('api-key]'))
+  assert.ok(parts[1].includes(draft))
+  assert.match(parts[2], /最后的纠正[\s\S]*结论/)
+  assert.equal(await readSummary(storeFor(cwd)), draft)
+  await updateMemory(runInput(ctx, cwd))
+  assert.equal(calls.length, 3)
+})
+
+test('failed later batch publishes neither an intermediate summary nor a consumed hash', async () => {
+  await useHome()
+  const cwd = await project()
+  await putRollout(cwd, 'session-a', `> ${'x'.repeat(BATCH_CHARS)}\n\nend`)
+  let count = 0
+  const { ctx } = fakeContext([session('session-a', cwd)], {
+    reply: () => ++count === 1 ? '# Project Memory Summary\n- draft' : '',
+  })
+  await assert.rejects(updateMemory(runInput(ctx, cwd)), /no text/)
+  assert.equal(count, 3)
+  assert.equal(await readSummary(storeFor(cwd)), '')
+  assert.equal((await readState(storeFor(cwd))).sessions['session-a'], undefined)
 })
 
 test('unchanged rollouts make no model call and change nothing', async () => {

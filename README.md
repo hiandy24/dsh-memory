@@ -36,6 +36,7 @@
 - 消费上游 rollout Markdown，把变化的会话合并成一份项目摘要（目标 10 KB，硬上限 12 KB；存于
   `$DSH_HOME/memory/<projectKey>/memory_summary.md` + `state.json`），新会话首步注入冻结的
   摘要快照；内部按文件契约协作，不改 rollout 文件。非目标见 [REQUIREMENTS.md](REQUIREMENTS.md)。
+- 长会话不再只取用户消息的头尾。每批最多处理 32,000 个 UTF-16 码元的证据，优先按消息分批；超长消息可跨批。批次越多，模型调用和耗时越多。全部成功后才写入摘要和消费状态。
 - `memory_distill` — 后台合并入口（立即返回、无等待参数）；合并用 LLM 路由默认
   跟随会话默认模型（每次调用时读取 agent-default-model 配置，
   只取 provider/model，不带其 reasoningEffort）；可选 config

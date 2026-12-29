@@ -3,7 +3,7 @@ import type { Logger } from '@deepseek-ai/cordis'
 import type { SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import { requestText, type LlmRoute } from './llm.ts'
 import { NO_CHANGES, buildSummaryPrompt, normalizeSummary } from './prompt.ts'
-import { readEvidence, type RolloutCandidate } from './rollout.ts'
+import { MESSAGE_BREAK, readEvidence, type RolloutCandidate } from './rollout.ts'
 import { redactSecrets, sanitizeAndRedact } from './security.ts'
 import {
   SUMMARY_MAX_BYTES,
@@ -18,6 +18,7 @@ import {
 } from './store.ts'
 
 export const MAX_SESSIONS_PER_RUN = 2
+export const BATCH_CHARS = 32_000
 
 const MAX_TOKENS = 32_000
 
@@ -45,7 +46,6 @@ interface ChangedSession {
   readonly occurredAt: number
   readonly text: string
   readonly hash: string
-  readonly mtime: number
 }
 
 function errorMessage(err: unknown): string {
@@ -100,63 +100,30 @@ async function runOnce(input: RunInput): Promise<RunResult> {
       occurredAt: evidence.mtimeMs,
       text: evidence.text,
       hash: evidence.hash,
-      mtime: evidence.mtimeMs,
     })
+    // Full evidence can be large. Retain only the two newest candidates.
+    changed.sort((l, r) => r.occurredAt - l.occurredAt)
+    if (changed.length > MAX_SESSIONS_PER_RUN) changed.pop()
   }
 
-  changed.sort((l, r) => r.mtime - l.mtime)
-  const selected = changed.slice(0, MAX_SESSIONS_PER_RUN)
+  const selected = changed.reverse()
   const note = input.note === undefined ? '' : sanitizeAndRedact(input.note)
 
   if (selected.length === 0 && note === '') {
     return { summaryBytes: memoryBytes(summary), changed: 0, skipped, noChange: true }
   }
 
-  const prompts = buildSummaryPrompt({
-    summary,
-    sessions: selected.map((s) => ({ sessionId: s.sessionId, occurredAt: s.occurredAt, text: s.text })),
-    ...(note === '' ? {} : { note }),
-  })
-
-  let output: string | undefined
-  let rejection = ''
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const userText = attempt === 0
-        ? prompts.user
-        : `${prompts.user}\n\nYour previous reply was rejected: ${rejection}\nReturn the complete summary again, at most ${SUMMARY_TARGET_BYTES} UTF-8 bytes (hard limit ${SUMMARY_MAX_BYTES}); merge duplicate items and drop the least durable ones.`
-      const raw = await requestText(input.llm, {
-        route: input.route,
-        system: prompts.system,
-        userText,
-        sessionId: selected[0]?.sessionId,
-        maxTokens: MAX_TOKENS,
-        signal: input.signal,
-      })
-      const normalized = normalizeSummary(raw)
-      if (normalized === NO_CHANGES) {
-        output = NO_CHANGES
-        break
-      }
-      // normalizeSummary already sanitized protocol/invisible text, so
-      // redaction runs after sanitization and keeps the trailing newline.
-      const redacted = redactSecrets(normalized)
-      const bytes = memoryBytes(redacted)
-      if (bytes > SUMMARY_MAX_BYTES) {
-        throw new Error(`dsh-memory: summary is ${bytes} bytes after redaction, over the ${SUMMARY_MAX_BYTES} byte limit; nothing was written.`)
-      }
-      output = redacted
-      break
-    } catch (err) {
-      input.signal.throwIfAborted()
-      rejection = errorMessage(err)
-      if (attempt === 1) throw err
-    }
+  // Keep intermediate summaries in memory. Publish and consume only after all
+  // parts succeed; NO_CHANGES on a later part must not discard earlier edits.
+  let draft = summary
+  for (const sessions of evidenceBatches(selected)) {
+    input.signal.throwIfAborted()
+    const result = await mergeBatch(input, buildSummaryPrompt({
+      summary: draft, sessions, ...(note === '' ? {} : { note }),
+    }), sessions[0]?.sessionId)
+    if (result !== NO_CHANGES) draft = result
   }
-
-  if (output === undefined) {
-    throw new Error('dsh-memory: no summary produced')
-  }
+  const output = draft === summary ? NO_CHANGES : draft
   input.signal.throwIfAborted()
 
   const next: MemoryState = { version: 1, sessions: { ...state.sessions } }
@@ -193,6 +160,65 @@ async function runOnce(input: RunInput): Promise<RunResult> {
   }
   input.logger.info('dsh-memory: merged %d session(s) into %s', selected.length, store.summaryPath)
   return { summaryBytes: memoryBytes(output), changed: selected.length, skipped, noChange: false }
+}
+
+function* evidenceBatches(selected: ChangedSession[]): Generator<ChangedSession[]> {
+  if (selected.reduce((n, s) => n + s.text.length, 0) <= BATCH_CHARS) {
+    yield selected // Includes note-only runs.
+    return
+  }
+  for (const session of selected) {
+    const text = session.text
+    let start = 0
+    while (start < text.length) {
+      let end = start + BATCH_CHARS
+      if (end < text.length) {
+        const window = text.slice(start, end)
+        const boundary = window.lastIndexOf(MESSAGE_BREAK)
+        if (boundary >= 0) end = start + boundary + MESSAGE_BREAK.length
+        else if (window.lastIndexOf('\n') > BATCH_CHARS / 2) end = start + window.lastIndexOf('\n') + 1
+        else if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--
+      }
+      const prefix = start === 0 ? '' : '## Same session continued (may start inside pasted material)\n'
+      yield [{ ...session, text: prefix + text.slice(start, end) }]
+      start = end
+    }
+  }
+}
+
+async function mergeBatch(input: RunInput, prompts: ReturnType<typeof buildSummaryPrompt>, sessionId: string | undefined): Promise<string> {
+  let rejection = ''
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const userText = attempt === 0
+        ? prompts.user
+        : `${prompts.user}\n\nYour previous reply was rejected: ${rejection}\nReturn the complete summary again, at most ${SUMMARY_TARGET_BYTES} UTF-8 bytes (hard limit ${SUMMARY_MAX_BYTES}); merge duplicate items and drop the least durable ones.`
+      const raw = await requestText(input.llm, {
+        route: input.route,
+        system: prompts.system,
+        userText,
+        sessionId,
+        maxTokens: MAX_TOKENS,
+        signal: input.signal,
+      })
+      const normalized = normalizeSummary(raw)
+      if (normalized === NO_CHANGES) return NO_CHANGES
+      // normalizeSummary already sanitized protocol/invisible text, so
+      // redaction runs after sanitization and keeps the trailing newline.
+      const redacted = redactSecrets(normalized)
+      const bytes = memoryBytes(redacted)
+      if (bytes > SUMMARY_MAX_BYTES) {
+        throw new Error(`dsh-memory: summary is ${bytes} bytes after redaction, over the ${SUMMARY_MAX_BYTES} byte limit; nothing was written.`)
+      }
+      return redacted
+    } catch (err) {
+      input.signal.throwIfAborted()
+      rejection = errorMessage(err)
+      if (attempt === 1) throw err
+    }
+  }
+
+  throw new Error('dsh-memory: no summary produced')
 }
 
 // Reload-safe: a plugin reload re-imports this module with a fresh locks map,

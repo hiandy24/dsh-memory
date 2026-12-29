@@ -4,8 +4,7 @@ import { createHash } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { redactSecrets, sanitizeProtocolText } from './security.ts'
 
-export const EVIDENCE_USER_CHARS = 12_000
-export const EVIDENCE_HEAD_CHARS = 2_000
+export const MESSAGE_BREAK = '\n--- next user message ---\n'
 export const EVIDENCE_CONCLUSION_CHARS = 2_000
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -150,14 +149,19 @@ function scanVisible(body: string, markerMode: boolean): EvidenceLine[] {
 }
 
 function composeEvidenceFromEntries(entries: readonly EvidenceLine[]): string {
-  const all = entries
-    .filter((entry) => entry.user)
-    .map((entry) => entry.text.replace(/^>\s?/, ''))
-    .join('\n')
-    .trimEnd()
-  const userText = all.length <= EVIDENCE_USER_CHARS
-    ? all
-    : `${all.slice(0, EVIDENCE_HEAD_CHARS)}\n[...]\n${all.slice(-(EVIDENCE_USER_CHARS - EVIDENCE_HEAD_CHARS))}`
+  const messages: string[] = []
+  let lines: string[] = []
+  for (const entry of entries) {
+    if (entry.user) lines.push(entry.text.replace(/^>\s?/, ''))
+    else if (lines.length) {
+      messages.push(lines.join('\n'))
+      lines = []
+    }
+  }
+  if (lines.length) messages.push(lines.join('\n'))
+  // Preserve the old representation (and consumed hashes) for short sessions.
+  const plain = messages.join('\n').trimEnd()
+  const userText = plain.length <= 12_000 ? plain : messages.join(MESSAGE_BREAK).trimEnd()
 
   const conclusionLines: string[] = []
   let size = 0

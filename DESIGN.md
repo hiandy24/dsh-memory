@@ -45,6 +45,8 @@ Rollout Markdown 中每条用户消息前有一个隐藏标记 `<!-- dsh-memory:
 中和 assistant 正文里可能伪造折叠/用户标记的结构行（代码围栏内内容不改），memory 读取时
 按标记解析用户消息与结论；没有标记的旧 rollout 继续走原有启发式解析。
 
+证据保留解析出的全部用户发言和最后一段助手结论的末尾 2,000 个 UTF-16 码元。先脱敏再分批，哈希覆盖完整证据。旧版截断过的长会话会重新参与合并。每批最多 32,000 个证据码元，优先按消息边界切分；同一会话内按原顺序合并。中间摘要只在内存传递，任一批失败不提交；所有批次共用本次运行的超时预算。
+
 ## 3. 非目标
 
 不实现 `@deepseek-ai/dsh-experimental-session-search`、retention/rewind/timeline、
@@ -61,7 +63,7 @@ dsh-plugins/             （包 dsh-memory 本身）
 ├── src/session/         {listSessions,readSession,sendSession,saveRollout,
 │                        rolloutWriter,backfill,archiveRollouts,abort}.ts
 ├── src/memory/          {inject,llm,prompt,rollout,run,security,store,tool}.ts
-├── scripts/backfill-rollouts.mjs, test/*.test.mjs（9 文件/163 测试）
+├── scripts/backfill-rollouts.mjs, test/*.test.mjs
 └── locale/, memory/{locale,icon.svg}, icon.svg, build.mjs, tsconfig*.json,
     cordis.patch.yml（两行注册，不修改预设）
 ```
