@@ -931,6 +931,20 @@ test('an adopted visible snapshot does not freeze sweep state', async () => {
   dispose()
 })
 
+test('a note cannot overwrite future or malformed state', async () => {
+  await useHome()
+  const cwd = await project()
+  const store = await writeSummaryFile(cwd, 'original')
+  const { ctx, calls } = fakeContext([])
+  for (const text of ['{"version":2,"sessions":{"old":{}}}', '{"version":1,"sessions":[]}', '{']) {
+    await writeFile(store.statePath, text)
+    await assert.rejects(updateMemory(runInput(ctx, cwd, { note: 'test' })), /memory state/)
+    assert.equal(await readFile(store.statePath, 'utf8'), text)
+    assert.equal(await readSummary(store), 'original')
+  }
+  assert.equal(calls.length, 0)
+})
+
 test('a state publish failure restores the previous summary or removes a new one', async () => {
   await useHome()
   const oldText = '# Project Memory Summary\n\n## Project Notes\n- old\n'
@@ -940,9 +954,13 @@ test('a state publish failure restores the previous summary or removes a new one
     const store = storeFor(cwd)
     await mkdir(store.root, { recursive: true })
     if (previous !== undefined) await writeFile(store.summaryPath, previous, 'utf8')
-    // A non-empty directory at statePath makes only the state publish fail.
-    await mkdir(join(store.statePath, 'blocker'), { recursive: true })
+    // Block the state publish only after the initial state read succeeded.
     const { ctx, calls } = fakeContext([session('session-a', cwd)])
+    const stream = ctx.llm.stream
+    ctx.llm.stream = async function* (options) {
+      await mkdir(join(store.statePath, 'blocker'), { recursive: true })
+      yield* stream(options)
+    }
     await assert.rejects(updateMemory(runInput(ctx, cwd)), (err) =>
       ['EISDIR', 'ENOTEMPTY', 'EEXIST', 'EPERM'].includes(err?.code))
     assert.equal(calls.length, 1)
@@ -951,7 +969,7 @@ test('a state publish failure restores the previous summary or removes a new one
     } else {
       await assert.rejects(readFile(store.summaryPath, 'utf8'), (err) => err?.code === 'ENOENT')
     }
-    assert.deepEqual((await readState(store)).sessions, {})
+    await assert.rejects(readState(store), err => err.code === 'EISDIR')
   }
 })
 

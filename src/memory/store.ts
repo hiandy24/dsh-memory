@@ -144,12 +144,14 @@ export async function readState(store: MemoryStore): Promise<MemoryState> {
   try {
     const parsed: unknown = JSON.parse(await readFile(store.statePath, 'utf8'))
     const record = parsed as { version?: unknown; sessions?: unknown } | null
-    if (record?.version !== STATE_VERSION || typeof record.sessions !== 'object' || record.sessions === null) {
-      return { version: STATE_VERSION, sessions: {} }
+    if (record?.version !== STATE_VERSION || typeof record.sessions !== 'object' || record.sessions === null || Array.isArray(record.sessions)) {
+      throw new Error('dsh-memory: invalid or unsupported memory state; nothing was written.')
     }
     return { version: STATE_VERSION, sessions: record.sessions as MemoryState['sessions'] }
-  } catch {
-    return { version: STATE_VERSION, sessions: {} }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { version: STATE_VERSION, sessions: {} }
+    if (err instanceof SyntaxError) throw new Error('dsh-memory: invalid memory state JSON; nothing was written.')
+    throw err
   }
 }
 
