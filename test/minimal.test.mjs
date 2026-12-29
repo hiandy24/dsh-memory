@@ -584,6 +584,41 @@ test('injection happens once per conversation and skips empty summaries', async 
   dispose()
 })
 
+test('concurrent sessions freeze the published version without waiting for an in-flight sweep', { timeout: 5000 }, async () => {
+  await useHome()
+  for (const initial of ['', 'previous decision']) {
+    const cwd = await project()
+    if (initial) await writeSummaryFile(cwd, initial)
+    const { ctx, handlers } = injectHarness()
+    const started = Promise.withResolvers()
+    const publish = Promise.withResolvers()
+    const done = Promise.withResolvers()
+    let runs = 0
+    const dispose = registerMemoryInjection(ctx, logger, async () => {
+      if (++runs !== 1) return
+      started.resolve()
+      await publish.promise
+      done.resolve(writeSummaryFile(cwd, 'updated decision'))
+    })
+    const handler = handlers.get('agent/pre-step')
+    const snapshot = async (agent, step = 1) => {
+      const result = await handler(preStep(agent, step), nextWithUser)
+      return result.messages[1]?.content[0].text
+    }
+    const a = injectAgent(cwd, [], {}, 'a')
+    const before = initial ? buildMemoryBlock(initial) : undefined
+    assert.equal(await snapshot(a), before)
+    await started.promise
+    assert.equal(await snapshot(injectAgent(cwd, [], {}, 'b')), before)
+    publish.resolve()
+    await done.promise
+    handlers.get('session/event')(a.session, { type: 'compaction/end', data: {} })
+    assert.equal(await snapshot(a, 2), before)
+    assert.equal(await snapshot(injectAgent(cwd, [], {}, 'c')), buildMemoryBlock('updated decision'))
+    dispose()
+  }
+})
+
 test('compaction allows one re-injection of the frozen snapshot', async () => {
   await useHome()
   const cwd = await project()
