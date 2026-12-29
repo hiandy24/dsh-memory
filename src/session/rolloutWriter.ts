@@ -1,6 +1,6 @@
 import type { Context, Logger } from '@deepseek-ai/cordis';
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session';
-import { renderSessionFromEvents, writeRollout } from './saveRollout.ts';
+import { committedRolloutEvents, renderSessionFromEvents, writeRollout } from './saveRollout.ts';
 
 export interface RolloutWriterDependencies {
   readonly logger: Logger;
@@ -49,7 +49,9 @@ export function registerRolloutWriter(ctx: Context, { logger }: RolloutWriterDep
       .then(async () => {
         const snapshot = await ctx.sessionQuery.readSession(id);
         if (reason === 'title' && !hasCommittedTurn(snapshot.events)) return;
-        const rendered = renderSessionFromEvents(snapshot.events, snapshot.session);
+        const events = committedRolloutEvents(snapshot.events);
+        if (!events.length) return;
+        const rendered = renderSessionFromEvents(events, snapshot.session);
         const { path, overwritten } = await writeRollout(rendered);
         if (overwritten) {
           logger.debug('rollout refreshed for session %s at %s', id, path);

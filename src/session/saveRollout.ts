@@ -350,3 +350,16 @@ export async function writeRollout(
   }
   return { path, bytes: Buffer.byteLength(text), overwritten: target.exists };
 }
+
+/** Exclude an open turn, but keep title updates made between turns. */
+export function committedRolloutEvents(events: readonly SessionEvent[]): readonly SessionEvent[] {
+  let end = events.length;
+  while (end > 0 && events[end - 1].type !== 'turn/end') end--;
+  if (end === 0) return [];
+  if (end === events.length) return events;
+  const committed = events.slice(0, end);
+  for (let i = end; i < events.length && events[i].type !== 'turn/start'; i++) {
+    if (events[i].type === 'session/title') committed.push(events[i]);
+  }
+  return committed;
+}

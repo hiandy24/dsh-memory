@@ -1,7 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import { renderSessionFromEvents, writeRollout } from './saveRollout.ts';
+import { committedRolloutEvents, renderSessionFromEvents, writeRollout } from './saveRollout.ts';
 
 export interface BackfillOptions {
   readonly sessionsRoot: string;
@@ -106,7 +106,12 @@ export async function backfillRollouts(options: BackfillOptions): Promise<Backfi
           throw new Error('cannot export without a valid creation time and existing absolute session cwd');
         }
         const events = lines.slice(1).map((line) => JSON.parse(line) as SessionEvent);
-        const rendered = renderSessionFromEvents(events, { id, createdAt, cwd });
+        const committed = committedRolloutEvents(events);
+        if (committed.length === 0) {
+          skipped.push(id);
+          continue;
+        }
+        const rendered = renderSessionFromEvents(committed, { id, createdAt, cwd });
         const result = await writeRollout(rendered);
         written.push(result.path);
       } catch (error) {

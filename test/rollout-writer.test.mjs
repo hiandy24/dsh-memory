@@ -177,6 +177,20 @@ test('query and filesystem failures are reported without poisoning subsequent tu
   assert.ok(content.includes('question-3'));
 });
 
+test('a queued turn/end never publishes the next in-progress turn', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-writer-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const session = header('queued', cwd);
+  const events = [...eventsFor('committed'), ev(4, 'turn/start', { turn: 2 }),
+    ev(5, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: 'pending' }] }, APP)];
+  const { listener } = makeWriter({ readSession: async () => ({ session, events }) });
+  await listener(fakeSession(session), turnEnd(3));
+  const dir = join(cwd, '.dsh', 'rollouts');
+  const text = await readFile(join(dir, (await readdir(dir))[0]), 'utf8');
+  assert.match(text, /> committed/);
+  assert.doesNotMatch(text, /pending/);
+});
+
 test('a title event after turn/end refreshes the rollout through the same queue', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-writer-title-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
