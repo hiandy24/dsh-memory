@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { apply } from '../src/memory-entry.ts'
 import { buildMemoryBlock, registerMemoryInjection } from '../src/memory/inject.ts'
-import { buildSummaryPrompt } from '../src/memory/prompt.ts'
+import { buildSummaryPrompt, normalizeSummary } from '../src/memory/prompt.ts'
 import { readEvidence } from '../src/memory/rollout.ts'
 import { BATCH_CHARS, updateMemory } from '../src/memory/run.ts'
 import { readState, readSummary, storeFor } from '../src/memory/store.ts'
@@ -1048,6 +1048,27 @@ test('a persistently invalid summary heading keeps the old summary and state', a
   await assert.rejects(updateMemory(runInput(ctx, cwd)), /does not start with "# Project Memory Summary"/)
   assert.equal(calls.length, 2)
   assert.equal(await readFile(store.summaryPath, 'utf8'), old)
+  assert.deepEqual((await readState(store)).sessions, {})
+})
+
+test('placeholder-only output cannot replace the draft from an earlier batch', async () => {
+  const title = '# Project Memory Summary\n'
+  for (const body of ['NO_CHANGES', '## User Preferences\n<!-- no preferences -->', '- (none)', '- [ ]', '- N/A']) {
+    assert.throws(() => normalizeSummary(title + body), /no body/)
+  }
+  assert.equal(normalizeSummary('NO_CHANGES'), 'NO_CHANGES')
+  await useHome()
+  const cwd = await project()
+  await putRollout(cwd, 'session-a', `> ${'a'.repeat(BATCH_CHARS)}\n\nlast`)
+  const old = title + '- 保留旧决定\n'
+  const store = await writeSummaryFile(cwd, old)
+  let calls = 0
+  const { ctx } = fakeContext([session('session-a', cwd)], {
+    reply: () => ++calls === 1 ? title + '- 有效草稿' : title + 'NO_CHANGES',
+  })
+  await assert.rejects(updateMemory(runInput(ctx, cwd)), /no body/)
+  assert.equal(calls, 3)
+  assert.equal(await readSummary(store), old)
   assert.deepEqual((await readState(store)).sessions, {})
 })
 

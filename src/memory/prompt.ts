@@ -124,9 +124,11 @@ export function normalizeSummary(raw: string): string {
   if (!/^# Project Memory Summary[ \t]*(?:\r?\n|$)/.test(content)) {
     throw new Error('dsh-memory: the model returned a summary that does not start with "# Project Memory Summary"; nothing was written.')
   }
-  if (!content.split('\n').slice(1).some(line => {
-    const text = line.trim()
-    return text && !/^#{1,6}(?:\s|$)/.test(text) && !/^[-*+]+$/.test(text)
+  const body = content.slice(content.indexOf('\n') + 1).replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+  if (!body.split('\n').some(line => {
+    const text = line.trim().replace(/^[-*+]\s*/, '').replace(/^\[\s*\]\s*/, '')
+    return !/^#{1,6}(?:\s|$)/.test(text) && /[\p{L}\p{N}]/u.test(text)
+      && !/^(?:NO_CHANGES|\(?none\)?|n\/a)$/i.test(text)
   })) {
     throw new Error('dsh-memory: summary has no body; return substantive content or NO_CHANGES. Nothing was written.')
   }
