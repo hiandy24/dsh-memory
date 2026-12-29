@@ -52,6 +52,9 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
   const settled = new Set<string>()
   const failedReads = new Set<string>()
   const snapshots = new Map<string, string>()
+  // Disposal can race next() or a summary read. Invalidate only work from
+  // that exact session lifetime, not a later restore with the same id.
+  const generations = new WeakMap<Session, symbol>()
   let disposed = false
 
   const disposeEvent = ctx.on('session/event', (session, event) => {
@@ -62,9 +65,12 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
   })
 
   const disposePreStep = ctx.on('agent/pre-step', async (payload, next): Promise<PreStepDecision> => {
+    const session = payload.agent.session
+    const generation = generations.get(session)
+    const stale = () => disposed || generations.get(session) !== generation
     const decision = await next()
-    if (decision.kind === 'reject' || disposed) return decision
-    const { header, id } = payload.agent.session
+    if (decision.kind === 'reject' || stale()) return decision
+    const { header, id } = session
     if (!header.cwd || header.origin === 'subagent' || (header.delegationDepth ?? 0) !== 0) return decision
     const sessionId = String(id)
     const cwd = header.cwd
@@ -120,6 +126,7 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
           try {
             content = await readSummary(storeFor(cwd))
           } catch (error) {
+            if (stale()) return decision
             // Warn once and freeze as empty for this conversation instead of
             // retrying the read (and warning) on every following step.
             failedReads.add(sessionId)
@@ -127,7 +134,7 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
             content = ''
           }
         }
-        if (disposed || payload.signal.aborted) return decision
+        if (stale() || payload.signal.aborted) return decision
         snapshots.set(sessionId, content)
       }
       injected.add(sessionId)
@@ -144,6 +151,7 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
   }, { prepend: true })
 
   const disposeCleanup = ctx.on('session/disposed', (session) => {
+    generations.set(session, Symbol())
     const sessionId = String(session.id)
     injected.delete(sessionId)
     settled.delete(sessionId)
