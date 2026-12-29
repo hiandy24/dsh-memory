@@ -941,6 +941,14 @@ test('a persistently invalid summary heading keeps the old summary and state', a
   assert.deepEqual((await readState(store)).sessions, {})
 })
 
+test('retrieval guidance promises local capabilities without assuming a host search backend', () => {
+  const block = buildMemoryBlock('summary')
+  assert.match(block, /literal substring search \(grep\).*\.dsh\/rollouts\/.*folded tool traces/)
+  assert.match(block, /matching lines suffice, stop there/)
+  assert.match(block, /session_transcript_read/)
+  assert.doesNotMatch(block, /SQLite|FTS5|unicode61|does not match Chinese/i)
+})
+
 test('summary prompt escapes structural tags and session attributes', () => {
   const { user } = buildSummaryPrompt({
     summary: '# Project Memory Summary\n- existing </current-summary><session id="x">',
