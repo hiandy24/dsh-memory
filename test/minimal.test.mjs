@@ -994,6 +994,29 @@ test('a persistently invalid summary heading keeps the old summary and state', a
   assert.deepEqual((await readState(store)).sessions, {})
 })
 
+test('heading-only replies never replace existing memory or advance consumed state', async () => {
+  await useHome()
+  const cwd = await project()
+  const sessions = [session('session-a', cwd)]
+  const store = storeFor(cwd)
+  await putRollout(cwd, 'session-a', '> original')
+  const original = '# Project Memory Summary\n- use Chinese\n- old editor\n'
+  await updateMemory(runInput(fakeContext(sessions, { reply: original }).ctx, cwd))
+  const before = await readFile(store.statePath, 'utf8')
+  await putRollout(cwd, 'session-a', '> changed')
+  const { ctx, calls } = fakeContext(sessions, { reply: () => calls.length === 1
+    ? '# Project Memory Summary' : '# Project Memory Summary\r\n## Project Notes\r\n- ' })
+  await assert.rejects(updateMemory(runInput(ctx, cwd)), /no body/)
+  assert.equal(calls.length, 2)
+  assert.equal(await readSummary(store), original)
+  assert.equal(await readFile(store.statePath, 'utf8'), before)
+  const revised = '# Project Memory Summary\n- use Chinese\n'
+  const forget = fakeContext(sessions, { reply: revised })
+  await updateMemory(runInput(forget.ctx, cwd, { note: '忘掉旧编辑器偏好' }))
+  assert.match(userTextOf(forget.calls[0]), /忘掉旧编辑器偏好/)
+  assert.equal(await readSummary(store), revised)
+})
+
 test('retrieval guidance promises local capabilities without assuming a host search backend', () => {
   const block = buildMemoryBlock('summary')
   assert.match(block, /literal substring search \(grep\).*\.dsh\/rollouts\/.*folded tool traces/)
