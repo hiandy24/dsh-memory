@@ -77,6 +77,7 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
     failed++;
     activeNames = [];
   }
+  const activeIds = new Set<string>();
   for (const name of activeNames) {
     let header: Awaited<ReturnType<typeof readHeader>>;
     try {
@@ -86,7 +87,11 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
       failed++;
       continue;
     }
-    if (!header || header.cwd !== cwd || !archivedIds.has(header.sessionId)) continue;
+    if (!header || header.cwd !== cwd) continue;
+    if (!archivedIds.has(header.sessionId)) {
+      activeIds.add(header.sessionId);
+      continue;
+    }
     try {
       await move(join(activeDir, name), join(archivedDir, name));
       archived++;
@@ -103,7 +108,9 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
     failed++;
     archivedNames = [];
   }
-  for (const name of archivedNames) {
+  // The canonical timestamp-id name is shorter than timestamp-slug-id.
+  // Prefer it as the reader does; leave any older alias safely archived.
+  for (const name of archivedNames.sort((a, b) => a.length - b.length)) {
     let header: Awaited<ReturnType<typeof readHeader>>;
     try {
       header = await readHeader(join(archivedDir, name));
@@ -112,7 +119,7 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
       failed++;
       continue;
     }
-    if (!header || header.cwd !== cwd || archivedIds.has(header.sessionId)) continue;
+    if (!header || header.cwd !== cwd || archivedIds.has(header.sessionId) || activeIds.has(header.sessionId)) continue;
     // The writer may publish after any existence check. Link atomically
     // without replacement and only retire the archived name on success.
     try {
@@ -120,6 +127,7 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
       const source = join(archivedDir, name);
       try {
         await link(source, join(activeDir, name));
+        activeIds.add(header.sessionId);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
         throw error;

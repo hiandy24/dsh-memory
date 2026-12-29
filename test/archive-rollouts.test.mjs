@@ -78,6 +78,22 @@ test('an empty archive set restores every rollout', async (t) => {
   assert.ok(existsSync(join(active, 'y.md')));
 });
 
+test('restoring a canonical rollout leaves the old slug alias archived across scans', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-alias-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  const id = 'session-12345678-1234-1234-1234-123456789abc';
+  const canonical = `20261201T010101Z-${id}.md`;
+  const alias = `20261201T010101Z-old-${id}.md`;
+  await writeFile(join(archived, alias), rolloutBody(id, cwd) + 'old');
+  await writeFile(join(archived, canonical), rolloutBody(id, cwd) + 'new');
+  const input = { cwd, archivedIds: new Set(), logger: makeLogger() };
+  assert.equal((await reconcileRolloutArchives(input)).restored, 1);
+  assert.equal((await reconcileRolloutArchives(input)).restored, 0);
+  assert.deepEqual(await readdir(active), [canonical]);
+  assert.match(await readFile(join(archived, alias), 'utf8'), /old$/);
+});
+
 test('files without a valid header are left alone', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
