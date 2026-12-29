@@ -197,6 +197,7 @@ function* evidenceBatches(selected: ChangedSession[]): Generator<ChangedSession[
 async function mergeBatch(input: RunInput, prompts: ReturnType<typeof buildSummaryPrompt>, sessionId: string | undefined): Promise<string> {
   let rejection = ''
   for (let attempt = 0; attempt < 2; attempt++) {
+    let receivedText = false
     try {
       const userText = attempt === 0
         ? prompts.user
@@ -209,6 +210,7 @@ async function mergeBatch(input: RunInput, prompts: ReturnType<typeof buildSumma
         maxTokens: MAX_TOKENS,
         signal: input.signal,
       })
+      receivedText = true
       const normalized = normalizeSummary(raw)
       if (normalized === NO_CHANGES) return NO_CHANGES
       // normalizeSummary already sanitized protocol/invisible text, so
@@ -221,7 +223,9 @@ async function mergeBatch(input: RunInput, prompts: ReturnType<typeof buildSumma
       return redacted
     } catch (err) {
       input.signal.throwIfAborted()
-      rejection = errorMessage(err)
+      // Transport errors may contain request details. Only local validation
+      // messages belong in a model prompt.
+      rejection = receivedText ? errorMessage(err) : 'The previous model call did not complete successfully.'
       if (attempt === 1) throw err
     }
   }

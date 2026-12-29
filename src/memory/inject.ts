@@ -5,6 +5,7 @@ import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm/types'
 import type { Session, UserMessage } from '@deepseek-ai/dsh-session'
 import { readSummary, storeFor } from './store.ts'
+import { sanitizeAndRedact } from './security.ts'
 
 declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
@@ -88,7 +89,7 @@ export function registerMemoryInjection(ctx: Context, logger: Logger, sweep?: Me
         settled.add(sessionId)
         setImmediate(() => {
           if (!disposed) {
-            void sweep(cwd).catch((err: unknown) => logger.warn('dsh-memory sweep skipped: %s', String(err)))
+            void sweep(cwd).catch((err: unknown) => logger.warn('dsh-memory sweep skipped: %s', sanitizeAndRedact(String(err))))
           }
         })
       }

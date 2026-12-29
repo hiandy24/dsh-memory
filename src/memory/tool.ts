@@ -4,6 +4,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { LlmRoute } from './llm.ts'
 import { updateMemory } from './run.ts'
 import { storeFor } from './store.ts'
+import { sanitizeAndRedact } from './security.ts'
 
 const RUN_TIMEOUT_MS = 300_000
 const NOTE_MAX_CHARS = 2_000
@@ -86,7 +87,7 @@ export function createDistillTool(ctx: Context, deps: ToolDeps): ToolDefinition 
       run.catch((err: unknown) =>
         ctx.logger('dsh-memory').warn(
           'dsh-memory background update failed: %s',
-          err instanceof Error ? err.message : String(err),
+          sanitizeAndRedact(err instanceof Error ? err.message : String(err)),
         ),
       )
       const result: DistillStart = {

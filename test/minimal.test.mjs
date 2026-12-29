@@ -306,6 +306,28 @@ test('a failed model call is retried once, then keeps the old summary', async ()
   assert.equal((await readState(store)).sessions['session-a'].hash, oldHash)
 })
 
+test('retry prompts do not expose stream exceptions or provider failure details', async () => {
+  await useHome()
+  const cwd = await project()
+  const detail = 'provider-private-detail sk-12345678901234567890'
+  for (const thrown of [true, false]) {
+    const { ctx } = fakeContext([])
+    const prompts = []
+    ctx.llm.stream = async function* (options) {
+      prompts.push(userTextOf(options))
+      if (prompts.length === 1) {
+        if (thrown) throw new Error(detail)
+        yield { type: 'finish', reason: { kind: 'error', failure: { message: detail } } }
+        return
+      }
+      yield* textStream('NO_CHANGES')
+    }
+    await updateMemory(runInput(ctx, cwd, { note: '记住测试规则' }))
+    assert.equal(prompts.length, 2)
+    assert.doesNotMatch(prompts[1], /provider-private-detail|sk-12345678901234567890/)
+  }
+})
+
 test('NO_CHANGES keeps the summary and still advances state', async () => {
   await useHome()
   const cwd = await project()
