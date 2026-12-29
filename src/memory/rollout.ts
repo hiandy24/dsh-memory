@@ -11,7 +11,7 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024
 const FOLD_OPEN = /^<details><summary>\d+ previous messages?<\/summary>$/
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const USER_MARKER = '<!-- dsh-memory:user -->'
-const NO_USER_MARKER = '<!-- dsh-memory:no-user -->\n'
+const NO_USER_MARKER = '<!-- dsh-memory:no-user -->'
 
 export interface RolloutCandidate {
   readonly sessionId: string
@@ -70,7 +70,7 @@ function hasUserMarker(body: string): boolean {
       fence = fenceMatch[1] as string
       continue
     }
-    if (isUserMarkerAt(lines, index)) return true
+    if (line === NO_USER_MARKER || isUserMarkerAt(lines, index)) return true
     if (FOLD_OPEN.test(line)) {
       folded = true
       continue
@@ -123,6 +123,11 @@ function scanVisible(body: string, markerMode: boolean): EvidenceLine[] {
       markerUserBlock = false
       if (markerMode) push(line, false, false)
       else push(line, line.startsWith('>'), line.startsWith('>'))
+      continue
+    }
+    if (markerMode && line === NO_USER_MARKER) {
+      markerUserBlock = false
+      push(line, false, true)
       continue
     }
     if (markerMode && isUserMarkerAt(lines, index)) {
@@ -186,9 +191,6 @@ function composeEvidenceFromEntries(entries: readonly EvidenceLine[]): string {
 }
 
 export function composeEvidence(visible: string): string {
-  if (visible.startsWith(NO_USER_MARKER)) {
-    return composeEvidenceFromEntries(scanVisible(visible.slice(NO_USER_MARKER.length), true))
-  }
   return composeEvidenceFromEntries(scanVisible(visible, hasUserMarker(visible)))
 }
 

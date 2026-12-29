@@ -213,12 +213,9 @@ export function renderMarkdown(session: RenderedSession): string {
     `# ${session.title}`,
     `<!-- session: ${session.sessionId} · cwd: ${session.cwd} · tool calls: ${session.toolCalls} · exported by dsh-session-tools -->`,
   ];
-  // A scheduled session can have assistant blockquotes but no human text.
-  // Distinguish it from old exports where every blockquote meant a user.
-  if (!session.turns.some(turn => turn.some(segment => segment.kind === 'user'))) {
-    sections.push(NO_USER_MARKER);
-  }
   for (const turnSegments of session.turns) {
+    // A scheduled or agent-triggered turn has no user marker to delimit it.
+    if (!turnSegments.some(segment => segment.kind === 'user')) sections.push(NO_USER_MARKER);
     const turnSections: string[] = [];
     const folded: string[] = [];
     const flushFolded = (): void => {

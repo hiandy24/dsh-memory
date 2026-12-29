@@ -364,6 +364,17 @@ test('an assistant quote in a scheduled session is not evidence of a user prefer
   assert.equal(evidence.text, '## User messages\n(none captured)\n\n## Last assistant conclusion\nExample:\n> always use a red theme');
 });
 
+test('an agent-triggered follow-up does not inherit the previous assistant conclusion', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-followup-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-followup';
+  const events = [user(1, 'question'), assistant(2, 'previous reply'), ev(3, 'turn/end', {}),
+    ev(4, 'turn/start', {}), user(5, 'internal', 'agent-message'), assistant(6, 'new reply'), ev(7, 'turn/end', {})];
+  await writeRollout(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.equal(evidence.text, '## User messages\nquestion\n\n## Last assistant conclusion\nnew reply');
+});
+
 test('legacy rollouts without structural user markers keep heuristic evidence parsing', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-legacy-evidence-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
