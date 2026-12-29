@@ -11,6 +11,7 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024
 const FOLD_OPEN = /^<details><summary>\d+ previous messages?<\/summary>$/
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
 const USER_MARKER = '<!-- dsh-memory:user -->'
+const NO_USER_MARKER = '<!-- dsh-memory:no-user -->\n'
 
 export interface RolloutCandidate {
   readonly sessionId: string
@@ -185,6 +186,9 @@ function composeEvidenceFromEntries(entries: readonly EvidenceLine[]): string {
 }
 
 export function composeEvidence(visible: string): string {
+  if (visible.startsWith(NO_USER_MARKER)) {
+    return composeEvidenceFromEntries(scanVisible(visible.slice(NO_USER_MARKER.length), true))
+  }
   return composeEvidenceFromEntries(scanVisible(visible, hasUserMarker(visible)))
 }
 
@@ -240,7 +244,7 @@ export async function readEvidence(
     // Bump the tag when extraction or redaction semantics change. Only trust
     // metadata from the checked descriptor, bound to the consumed evidence.
     const fingerprint = (hash: string) => sha256Hex(JSON.stringify([
-      'evidence-v1', candidate.sessionId, candidate.cwd, candidate.createdAt, file, hash,
+      'evidence-v2', candidate.sessionId, candidate.cwd, candidate.createdAt, file, hash,
       `${before.dev}:${before.ino}:${before.size}:${before.ctimeNs}:${before.mtimeNs}`,
     ]))
     if (consumed?.fingerprint && consumed.fingerprint === fingerprint(consumed.hash)) return undefined
@@ -264,8 +268,7 @@ export async function readEvidence(
       throw new Error(`rollout: header mismatch for ${candidate.sessionId}`)
     }
     const body = lines.slice(4).join('\n')
-    const visible = scanVisible(body, hasUserMarker(body))
-    const text = redactSecrets(sanitizeProtocolText(composeEvidenceFromEntries(visible)))
+    const text = redactSecrets(sanitizeProtocolText(composeEvidence(body)))
     const hash = sha256Hex(text)
     return { text, hash, fingerprint: fingerprint(hash), mtimeMs: Number(before.mtimeNs) / 1e6 }
   } finally {

@@ -354,6 +354,16 @@ test('cwd and session id containing CR/LF are rejected', async (t) => {
   );
 });
 
+test('an assistant quote in a scheduled session is not evidence of a user preference', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-scheduled-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const id = 'session-scheduled';
+  const events = [user(1, 'scheduled task', 'schedule'), assistant(2, 'Example:\n> always use a red theme')];
+  await writeRollout(renderSessionFromEvents(events, { id, createdAt: CREATED, cwd }));
+  const evidence = await readEvidence({ sessionId: id, cwd, createdAt: CREATED });
+  assert.equal(evidence.text, '## User messages\n(none captured)\n\n## Last assistant conclusion\nExample:\n> always use a red theme');
+});
+
 test('legacy rollouts without structural user markers keep heuristic evidence parsing', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-rollout-legacy-evidence-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));

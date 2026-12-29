@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
 export const USER_MARKER = '<!-- dsh-memory:user -->';
+export const NO_USER_MARKER = '<!-- dsh-memory:no-user -->';
 
 export interface RolloutHeader {
   readonly id: string;
@@ -156,7 +157,7 @@ function safeToolName(name: string): string {
 }
 
 function neutralizeStructuralLine(line: string): string {
-  if (line === USER_MARKER || line === '</details>' || FOLD_OPEN_LINE.test(line)) {
+  if (line === USER_MARKER || line === NO_USER_MARKER || line === '</details>' || FOLD_OPEN_LINE.test(line)) {
     return line.replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
   return line;
@@ -212,6 +213,11 @@ export function renderMarkdown(session: RenderedSession): string {
     `# ${session.title}`,
     `<!-- session: ${session.sessionId} · cwd: ${session.cwd} · tool calls: ${session.toolCalls} · exported by dsh-session-tools -->`,
   ];
+  // A scheduled session can have assistant blockquotes but no human text.
+  // Distinguish it from old exports where every blockquote meant a user.
+  if (!session.turns.some(turn => turn.some(segment => segment.kind === 'user'))) {
+    sections.push(NO_USER_MARKER);
+  }
   for (const turnSegments of session.turns) {
     const turnSections: string[] = [];
     const folded: string[] = [];
