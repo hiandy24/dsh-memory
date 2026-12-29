@@ -1,5 +1,4 @@
-import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, rename } from 'node:fs/promises';
+import { link, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Context, Logger } from '@deepseek-ai/cordis';
 import { waitForRolloutWrite } from './rolloutWriter.ts';
@@ -114,11 +113,18 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
       continue;
     }
     if (!header || header.cwd !== cwd || archivedIds.has(header.sessionId)) continue;
-    // A same-name file already in the active dir is newer (the writer
-    // rewrote it while archived); never overwrite it with the old copy.
-    if (existsSync(join(activeDir, name))) continue;
+    // The writer may publish after any existence check. Link atomically
+    // without replacement and only retire the archived name on success.
     try {
-      await move(join(archivedDir, name), join(activeDir, name));
+      await mkdir(activeDir, { recursive: true, mode: 0o700 });
+      const source = join(archivedDir, name);
+      try {
+        await link(source, join(activeDir, name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+        throw error;
+      }
+      await unlink(source);
       restored++;
     } catch (error) {
       logger.warn('rollout %s failed for %s: %s', 'restore', name, errorMessage(error));
