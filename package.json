@@ -37,8 +37,7 @@
     "icon.svg",
     "src",
     "README.md",
-    "REQUIREMENTS.md",
-    "PERSONA.md"
+    "REQUIREMENTS.md"
   ],
   "scripts": {
     "build": "node build.mjs",

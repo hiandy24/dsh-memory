@@ -1,6 +1,4 @@
 # dsh-memory bundle layer: this plugin only.
-# Persona is no longer bundled: PERSONA.md is an optional template for the
-# persona prefix of the model preset you use.
 - insert:
     - id: dsh-memory-session-tools
       name: '@hiandy24/dsh-memory'

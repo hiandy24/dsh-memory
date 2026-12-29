@@ -2,7 +2,7 @@
 
 一个 DSH host-only 插件包（v1.4.4，npm 包名 `@hiandy24/dsh-memory`），合并了会话工具与项目记忆
 两部分能力。`engines.dsh` 为 `>=0.3.0-rc.1 <0.5.0-0`（在 0.3.0-rc.4 与 0.4.0-rc.1 的发布包上验证过 typecheck 与测试；当前运行环境 0.4.0-rc.1 已验证激活）。
-本包不修改任何预设；推荐的人格模板见 [PERSONA.md](PERSONA.md)。
+本包不修改任何预设。
 
 ## 要解决的问题
 
@@ -42,12 +42,6 @@ DSH 0.3 的会话检索依赖 SQLite FTS5（`unicode61` 分词），按整词/�
   `{ "provider": "...", "model": "..." }` 成对显式覆盖。
 
 Rollout Markdown 可能含敏感工具参数/结果——不要提交 rollout 文件。
-
-## Persona 模板（可选）
-
-本包不修改任何预设 persona。仓库随附 [PERSONA.md](PERSONA.md) 作为推荐的人格章程：
-通过替换模型预设（例如 `standard`）的 persona prefix 应用它，可以获得更好的对齐能力。
-本机自用可直接在 `$DSH_HOME/profiles/<profile>/cordis.patch.yml` 的 `preset-standard` 行替换 persona prefix（保留该行完整的 shipped 插件列表），无需另建 bundle；需要分发时再打包。
 
 ## 开发
 

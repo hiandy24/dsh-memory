@@ -13,7 +13,9 @@ test('bundle patch inserts only this package entries and leaves presets untouche
   assert.doesNotMatch(patch, /^- id: preset-/m);
 });
 
-test('persona template is shipped separately and keeps the model variable', () => {
+test('repository persona template stays out of the package and keeps the model variable', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.files.includes('PERSONA.md'), false);
   assert.match(persona, /\{\{model\}\}/);
   for (const heading of [
     'How to work',
