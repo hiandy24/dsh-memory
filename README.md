@@ -35,7 +35,7 @@
 **项目记忆**
 - 消费上游 rollout Markdown，把变化的会话合并成一份项目摘要（目标 10 KB，硬上限 12 KB；存于
   `$DSH_HOME/memory/<projectKey>/memory_summary.md` + `state.json`），新会话首步注入冻结的
-  摘要快照。首步只读取当时已发布的摘要，不等待后台合并；若当时为空，本会话不会中途补入。续接任务时要从最近的 rollout 或原始会话核对新决定。非目标见 [REQUIREMENTS.md](REQUIREMENTS.md)。
+  摘要快照；注入完成后才启动后台合并。首步只读取当时已发布的摘要，不等待后台合并；后台新发布的摘要只影响后续会话，不会回填当前会话。若当时为空，本会话不会中途补入。续接任务时要从最近的 rollout 或原始会话核对新决定。非目标见 [REQUIREMENTS.md](REQUIREMENTS.md)。
 - 长会话不再只取用户消息的头尾。每批最多处理 32,000 个 UTF-16 码元的证据，优先按消息分批；超长消息可跨批。批次越多，模型调用和耗时越多。全部成功后才写入摘要和消费状态。
 - `memory_distill` — 后台合并入口（立即返回、无等待参数）；合并用 LLM 路由默认
   跟随会话默认模型（每次调用时读取 agent-default-model 配置，
@@ -55,7 +55,7 @@ npm install
 npm run check   # typecheck + pretest build + node --test
 ```
 
-本包 `engines.node` 要求 Node ≥ 22.19.0；DSH 0.4 自身要求 Node `^24.22.3 || >=26.13.1`。
+本包 `engines.node` 要求 Node ≥ 22.19.0，这是包本身构建/独立使用的最低版本；目标 DSH 宿主仍必须满足对应 DSH 版本的 Node 要求。当前 DSH 0.4 自身要求 Node `^24.22.3 || >=26.13.1`，因此在 DSH 0.4 中运行本包时以后者为准；不要把包的 engines 字段误解为降低宿主要求。
 源码测试与源码 CLI 借助 Node 原生 TypeScript type-stripping 直接 import `src/*.ts`；
 安装包内的 `lib/backfill-rollouts.js` 是构建后的纯 JS，不依赖 type stripping，也不依赖外部 `zstd` 命令。
 

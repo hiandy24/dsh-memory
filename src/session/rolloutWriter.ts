@@ -22,6 +22,28 @@ export function waitForRolloutWrite(sessionId: string): Promise<void> {
   return sharedTails().get(String(sessionId)) ?? Promise.resolve();
 }
 
+/**
+ * Wait until every rollout write currently queued (across all sessions) has
+ * settled.  Archive reconciliation is workspace-wide, so waiting on one
+ * session's tail is not sufficient: another session can publish into the
+ * active directory while the sweep is moving files.  Re-snapshot the shared
+ * map after each batch so writes queued while the barrier was settling are
+ * included as well.
+ */
+export async function waitForRolloutWrites(): Promise<void> {
+  const tails = sharedTails();
+  for (;;) {
+    const pending = [...tails.values()];
+    if (pending.length === 0) return;
+    await Promise.all(pending);
+    // A completed tail is removed in a finally callback.  If another write
+    // was queued while this batch was in flight, its newer tail remains here
+    // and must be part of the barrier before returning.
+    if (tails.size === 0) return;
+    await Promise.resolve();
+  }
+}
+
 function hasCommittedTurn(events: readonly SessionEvent[]): boolean {
   let open = false;
   let committed = false;

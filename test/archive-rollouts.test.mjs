@@ -15,6 +15,8 @@ import {
 const marker = (id, cwd) =>
   `<!-- session: ${id} · cwd: ${cwd} · tool calls: 0 · exported by dsh-session-tools -->`;
 const rolloutBody = (id, cwd) => `# T\n\n${marker(id, cwd)}\n\nbody\n`;
+const APP = { surfaceOp: 'append' };
+const ev = (seq, type, data, extra = {}) => ({ seq, time: 1000 + seq, type, data, ...extra });
 
 function makeLogger() {
   const logs = [];
@@ -41,6 +43,23 @@ async function waitFor(predicate, timeoutMs = 1000) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   return true;
+}
+
+async function waitForAsync(predicate, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await predicate())) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return true;
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
 
 test('rollouts follow the archive set and nothing is deleted', async (t) => {
@@ -164,6 +183,23 @@ test('restore never overwrites a newer same-name rollout in the active dir', asy
   assert.match(await readFile(join(archived, name), 'utf8'), /old archived body/);
 });
 
+test('archive never overwrites an existing same-name rollout in the archive dir', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-conflict-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  const name = 's.md';
+  await writeFile(join(archived, name), rolloutBody('session-a', cwd).replace('body', 'old archived body'), 'utf8');
+  await writeFile(join(active, name), rolloutBody('session-a', cwd).replace('body', 'new active body'), 'utf8');
+  const result = await reconcileRolloutArchives({
+    cwd,
+    archivedIds: new Set(['session-a']),
+    logger: makeLogger(),
+  });
+  assert.deepEqual(result, { archived: 0, restored: 0, failed: 0 });
+  assert.match(await readFile(join(active, name), 'utf8'), /new active body/);
+  assert.match(await readFile(join(archived, name), 'utf8'), /old archived body/);
+});
+
 test('unreadable rollout headers count as failed instead of being silently skipped', async (t) => {
   if (process.platform === 'win32') return;
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-'));
@@ -243,6 +279,118 @@ test('turn/end waits for the session writer tail before archiving the fresh roll
   assert.doesNotMatch(content, /old-question/);
 });
 
+test('startup reconciliation waits for a writer already publishing in the workspace', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-startup-race-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  const id = 'session-startup-race';
+  const header = { id, createdAt: Date.UTC(2026, 10, 24, 7, 26, 31), cwd, isSeeded: false, version: 4 };
+  await writeFile(join(active, 'old.md'), rolloutBody(id, cwd).replace('body', 'old startup body'), 'utf8');
+  const listGate = deferred();
+  const writeGate = deferred();
+  const handlers = new Map();
+  const eventsFor = (question) => [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: question }] }, APP),
+    ev(2, 'assistant/message', { message: { content: [{ type: 'text', text: 'answer' }] } }, APP),
+    ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ];
+  const registry = { archivedSessionIds: [id] };
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? registry : undefined;
+    },
+    on(event, fn) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        await listGate.promise;
+        return [{ header, live: false, persisted: true }];
+      },
+      async readSession() {
+        await writeGate.promise;
+        return { session: header, inheritedEventCount: 0, events: eventsFor('fresh startup body') };
+      },
+    },
+  };
+  const logger = makeLogger();
+  registerRolloutArchiveSync(ctx, logger);
+  registerRolloutWriter(ctx, { logger });
+  const writerListener = handlers.get('session/event').at(-1);
+  const writer = writerListener({ header }, ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }));
+  listGate.resolve();
+  // Let startup enter its barrier before allowing the writer to publish.
+  await new Promise((resolve) => setImmediate(resolve));
+  writeGate.resolve();
+  await writer;
+  assert.ok(await waitForAsync(async () => !existsSync(join(active, 'old.md')) && (await readdir(archived)).length === 2));
+  const archivedText = await Promise.all((await readdir(archived)).map((name) => readFile(join(archived, name), 'utf8')));
+  assert.ok(archivedText.some((text) => text.includes('fresh startup body')));
+});
+
+test('workspace archive reconciliation waits for writers from other sessions', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-workspace-race-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { archived } = await seed(cwd);
+  const idA = 'session-workspace-a';
+  const idB = 'session-workspace-b';
+  const headerA = { id: idA, createdAt: Date.UTC(2026, 10, 24, 7, 26, 31), cwd, isSeeded: false, version: 4 };
+  const headerB = { id: idB, createdAt: Date.UTC(2026, 10, 24, 7, 26, 32), cwd, isSeeded: false, version: 4 };
+  const writeGate = deferred();
+  const handlers = new Map();
+  const registry = { archivedSessionIds: [idA, idB] };
+  const eventsFor = (question) => [
+    ev(0, 'turn/start', { turn: 1 }),
+    ev(1, 'user/message', { source: { kind: 'user' }, content: [{ type: 'text', text: question }] }, APP),
+    ev(2, 'assistant/message', { message: { content: [{ type: 'text', text: 'answer' }] } }, APP),
+    ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ];
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? registry : undefined;
+    },
+    on(event, fn) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        return [
+          { header: headerA, live: false, persisted: true },
+          { header: headerB, live: false, persisted: true },
+        ];
+      },
+      async readSession(id) {
+        if (String(id) === idB) await writeGate.promise;
+        const header = String(id) === idA ? headerA : headerB;
+        return { session: header, inheritedEventCount: 0, events: eventsFor(`fresh ${id}`) };
+      },
+    },
+  };
+  const logger = makeLogger();
+  registerRolloutArchiveSync(ctx, logger);
+  registerRolloutWriter(ctx, { logger });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const listeners = handlers.get('session/event');
+  const writer = listeners.at(-1)({ header: headerB }, ev(3, 'turn/end', { turn: 1, reason: { kind: 'completed' } }));
+  const onArchived = handlers.get('workspace/session-archived')[0];
+  onArchived({ sessionId: idA });
+  await new Promise((resolve) => setImmediate(resolve));
+  writeGate.resolve();
+  await writer;
+  assert.ok(await waitForAsync(async () => {
+    const files = await readdir(archived);
+    return files.some((name) => name.includes(idB)) && files.length >= 1;
+  }));
+  assert.ok(!(await readdir(join(cwd, '.dsh', 'rollouts'))).some((name) => name.includes(idB)));
+});
+
 test('workspace/session-archived moves an idle rollout and returns before the queued work', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-event-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -309,6 +457,37 @@ test('workspace/session-unarchiving restores with the id removed before the regi
   assert.deepEqual(archivedIds, ['session-a']);
   assert.ok(existsSync(join(active, 'a.md')));
   assert.ok(!existsSync(join(archived, 'a.md')));
+  dispose();
+});
+
+test('unarchive repair survives a registry update delayed beyond one second', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-unarchive-delayed-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  await writeFile(join(archived, 'a.md'), rolloutBody('session-a', cwd), 'utf8');
+  const handlers = new Map();
+  let archivedIds = ['session-a'];
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? { get archivedSessionIds() { return archivedIds; } } : undefined;
+    },
+    on(event, fn) {
+      handlers.set(event, fn);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        return [{ header: { id: 'session-a', cwd }, live: false, persisted: true }];
+      },
+    },
+  };
+  const dispose = registerRolloutArchiveSync(ctx, makeLogger());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await handlers.get('workspace/session-unarchiving')({ sessionId: 'session-a' });
+  assert.ok(existsSync(join(active, 'a.md')));
+  await new Promise((resolve) => setTimeout(resolve, 1_250));
+  archivedIds = [];
+  assert.ok(await waitFor(() => existsSync(join(active, 'a.md')) && !existsSync(join(archived, 'a.md')), 3_000));
   dispose();
 });
 
@@ -461,4 +640,40 @@ test('archive sync disposes the session and workspace listeners together', async
     'workspace/session-archived',
     'workspace/session-unarchiving',
   ]);
+});
+
+test('archive sync disposal prevents queued startup and event reconciliation', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'dsh-archive-dispose-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const { active, archived } = await seed(cwd);
+  await writeFile(join(active, 'a.md'), rolloutBody('session-a', cwd), 'utf8');
+  const listGate = deferred();
+  const handlers = new Map();
+  const registry = { archivedSessionIds: ['session-a'] };
+  const ctx = {
+    get(name) {
+      return name === 'workspaceRegistry' ? registry : undefined;
+    },
+    on(event, fn) {
+      handlers.set(event, fn);
+      return () => {};
+    },
+    sessionQuery: {
+      async listSessions() {
+        await listGate.promise;
+        return [{ header: { id: 'session-a', cwd }, live: false, persisted: true }];
+      },
+    },
+  };
+  const dispose = registerRolloutArchiveSync(ctx, makeLogger());
+  const onSessionEvent = handlers.get('session/event');
+  dispose();
+
+  // A listener retained by the host must become inert after disposal too.
+  assert.equal(onSessionEvent({ header: { id: 'session-a', cwd } }, { type: 'turn/end' }), undefined);
+  listGate.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  assert.ok(existsSync(join(active, 'a.md')));
+  assert.ok(!existsSync(join(archived, 'a.md')));
 });

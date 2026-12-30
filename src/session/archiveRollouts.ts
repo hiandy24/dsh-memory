@@ -1,7 +1,7 @@
-import { link, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { link, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Context, Logger } from '@deepseek-ai/cordis';
-import { waitForRolloutWrite } from './rolloutWriter.ts';
+import { waitForRolloutWrites } from './rolloutWriter.ts';
 
 export const ARCHIVED_ROLLOUT_DIR = 'rollouts-archived';
 
@@ -52,9 +52,21 @@ async function rolloutNames(dir: string): Promise<string[]> {
   }
 }
 
-async function move(from: string, to: string): Promise<void> {
+/** Move without replacing a destination that appeared concurrently. */
+async function move(from: string, to: string): Promise<boolean> {
   await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-  await rename(from, to);
+  try {
+    // Hard-linking first gives us the no-replace semantics that rename lacks.
+    // Both rollout directories live below the same .dsh directory, so this is
+    // on the same filesystem in normal operation; importantly, EEXIST leaves
+    // both files untouched rather than destroying the archived copy.
+    await link(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  }
+  await unlink(from);
+  return true;
 }
 
 function errorMessage(error: unknown): string {
@@ -93,8 +105,7 @@ export async function reconcileRolloutArchives(input: ReconcileInput): Promise<R
       continue;
     }
     try {
-      await move(join(activeDir, name), join(archivedDir, name));
-      archived++;
+      if (await move(join(activeDir, name), join(archivedDir, name))) archived++;
     } catch (error) {
       logger.warn('rollout %s failed for %s: %s', 'archive', name, errorMessage(error));
       failed++;
@@ -190,9 +201,13 @@ export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => 
     new Map<string, Promise<void>>());
   let disposed = false;
   const reconcile = (cwd: string, overrideArchivedIds?: ReadonlySet<string>): Promise<void> => {
+    if (disposed) return Promise.resolve();
     const previous = tails.get(cwd) ?? Promise.resolve();
     const current = previous
       .then(async () => {
+        // Disposal cancels work that was only queued behind an earlier sweep,
+        // but never interrupts a reconciliation that has already started.
+        if (disposed) return;
         const archivedIds = overrideArchivedIds ?? readArchivedIds(ctx);
         if (archivedIds === undefined) return;
         await reconcileRolloutArchives({ cwd, archivedIds, logger });
@@ -207,20 +222,36 @@ export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => 
     });
     return current;
   };
+  const reconcileAfterWriterBarrier = async (cwd: string): Promise<void> => {
+    if (disposed) return;
+    await waitForRolloutWrites();
+    if (disposed) return;
+    await reconcile(cwd);
+    if (disposed) return;
+    // A writer can enqueue after the first barrier but before the sweep.  A
+    // second barrier + sweep closes that workspace-wide publication window.
+    await waitForRolloutWrites();
+    if (disposed) return;
+    await reconcile(cwd);
+  };
   const reconcileAfterUnarchived = (cwd: string, sessionId: string): void => {
     void (async () => {
       // The durable archive-set update happens only after our unarchiving
       // listener returns, so a concurrent reconcile can still see the old set
       // and move the rollout back. Wait for the new state, then reconcile once
       // more to repair that window.
-      for (let attempt = 0; attempt < 40; attempt++) {
+      // Registry updates are host-owned and may be delayed by persistence or
+      // a workspace event loop; do not give up after the old one-second poll
+      // window.  Five seconds is long enough to cover those delayed updates,
+      // while disposal still stops the loop immediately on plugin teardown.
+      for (let attempt = 0; attempt < 200; attempt++) {
         if (disposed) return;
         await new Promise((resolve) => setTimeout(resolve, 25));
         if (disposed) return;
         const current = readArchivedIds(ctx);
         if (current === undefined) return;
         if (!current.has(sessionId)) {
-          await reconcile(cwd);
+          await reconcileAfterWriterBarrier(cwd);
           return;
         }
       }
@@ -231,7 +262,8 @@ export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => 
 
   void ctx.sessionQuery
     .listSessions()
-    .then((records) => {
+    .then(async (records) => {
+      if (disposed) return;
       const cwds = new Set<string>();
       for (const record of records) {
         const cwd = record.header.cwd;
@@ -240,7 +272,8 @@ export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => 
         }
       }
       for (const cwd of cwds) {
-        reconcile(cwd);
+        if (disposed) return;
+        await reconcileAfterWriterBarrier(cwd);
       }
     })
     .catch((error: unknown) => {
@@ -249,25 +282,30 @@ export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => 
 
   const workspaceEvents = ctx as unknown as WorkspaceEventBus;
   const onWorkspaceArchived = (request: WorkspaceSessionRequest): void => {
+    if (disposed) return;
     const sessionId = requestSessionId(request);
     if (sessionId === undefined) return;
     void (async () => {
       try {
+        if (disposed) return;
         const cwd = await cwdOfSession(ctx, sessionId);
         if (cwd === undefined) return;
-        await waitForRolloutWrite(sessionId);
-        void reconcile(cwd);
+        if (disposed) return;
+        await reconcileAfterWriterBarrier(cwd);
       } catch (error) {
         logger.warn('rollout archive sync failed for session %s: %s', sessionId, errorMessage(error));
       }
     })();
   };
   const onWorkspaceUnarchiving = async (request: WorkspaceSessionRequest): Promise<void> => {
+    if (disposed) return;
     const sessionId = requestSessionId(request);
     if (sessionId === undefined) return;
     try {
+      if (disposed) return;
       const cwd = await cwdOfSession(ctx, sessionId);
       if (cwd === undefined) return;
+      if (disposed) return;
       const current = readArchivedIds(ctx);
       if (current === undefined) {
         logger.warn('rollout unarchive sync skipped for session %s: archive registry unavailable', sessionId);
@@ -275,7 +313,8 @@ export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => 
       }
       const next = new Set(current);
       next.delete(sessionId);
-      await waitForRolloutWrite(sessionId);
+      await waitForRolloutWrites();
+      if (disposed) return;
       await reconcile(cwd, next);
       reconcileAfterUnarchived(cwd, sessionId);
     } catch (error) {
@@ -284,13 +323,15 @@ export function registerRolloutArchiveSync(ctx: Context, logger: Logger): () => 
   };
 
   const disposeSession = ctx.on('session/event', (session, event) => {
+    if (disposed) return;
     if (event.type !== 'turn/end' && event.type !== 'session/title') return;
     const cwd = session.header.cwd;
     if (typeof cwd !== 'string' || cwd.length === 0) return;
-    const sessionId = String(session.header.id);
     return Promise.resolve()
-      .then(() => waitForRolloutWrite(sessionId))
-      .then(() => reconcile(cwd))
+      .then(() => {
+        if (disposed) return;
+        return reconcileAfterWriterBarrier(cwd);
+      })
       .catch((error: unknown) => {
         logger.warn('rollout archive sync failed for %s: %s', cwd, errorMessage(error));
       });

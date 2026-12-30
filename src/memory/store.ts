@@ -24,6 +24,26 @@ export interface MemoryState {
   sessions: Record<string, { hash: string; at: number; fingerprint?: string }>
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function invalidState(): never {
+  throw new Error('dsh-memory: invalid or unsupported memory state; nothing was written.')
+}
+
+function validateState(parsed: unknown): MemoryState {
+  if (!isRecord(parsed) || parsed.version !== STATE_VERSION || !isRecord(parsed.sessions)) invalidState()
+  for (const [sessionId, entry] of Object.entries(parsed.sessions)) {
+    if (sessionId === '' || !isRecord(entry)) invalidState()
+    const keys = Object.keys(entry)
+    if (keys.some((key) => key !== 'hash' && key !== 'at' && key !== 'fingerprint')) invalidState()
+    if (typeof entry.hash !== 'string' || entry.hash === '' || !Number.isSafeInteger(entry.at)) invalidState()
+    if (Object.hasOwn(entry, 'fingerprint') && typeof entry.fingerprint !== 'string') invalidState()
+  }
+  return { version: STATE_VERSION, sessions: parsed.sessions as MemoryState['sessions'] }
+}
+
 export function dshHome(): string {
   const raw = process.env.DSH_HOME?.trim()
   return raw ? resolve(raw) : join(homedir(), '.dsh')
@@ -143,11 +163,7 @@ export async function readSummary(store: MemoryStore): Promise<string> {
 export async function readState(store: MemoryStore): Promise<MemoryState> {
   try {
     const parsed: unknown = JSON.parse(await readFile(store.statePath, 'utf8'))
-    const record = parsed as { version?: unknown; sessions?: unknown } | null
-    if (record?.version !== STATE_VERSION || typeof record.sessions !== 'object' || record.sessions === null || Array.isArray(record.sessions)) {
-      throw new Error('dsh-memory: invalid or unsupported memory state; nothing was written.')
-    }
-    return { version: STATE_VERSION, sessions: record.sessions as MemoryState['sessions'] }
+    return validateState(parsed)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { version: STATE_VERSION, sessions: {} }
     if (err instanceof SyntaxError) throw new Error('dsh-memory: invalid memory state JSON; nothing was written.')

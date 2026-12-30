@@ -55,17 +55,39 @@ function errorMessage(err: unknown): string {
 
 async function topLevelSessions(input: RunInput, storeKey: string): Promise<RolloutCandidate[]> {
   const archived = new Set(input.archivedSessionIds.map((value) => String(value)))
-  const records = await input.sessionQuery.listSessions()
+  const records = await input.sessionQuery.listSessions(input.signal)
   const out: RolloutCandidate[] = []
   for (const record of records) {
-    const header = record.header
-    if (archived.has(String(header.id))) continue
-    if (header.origin === 'subagent') continue
-    if ((header.delegationDepth ?? 0) !== 0) continue
-    if (header.isSeeded === true) continue
-    if (header.cwd === undefined || !Number.isSafeInteger(header.createdAt)) continue
-    if (storeFor(header.cwd).key !== storeKey) continue
-    out.push({ sessionId: String(header.id), cwd: header.cwd, createdAt: header.createdAt })
+    const header = record !== null && typeof record === 'object'
+      ? (record as { header?: unknown }).header
+      : undefined
+    if (
+      typeof header !== 'object'
+      || header === null
+      || Array.isArray(header)
+      || typeof (header as { id?: unknown }).id !== 'string'
+      || (header as { id: string }).id === ''
+      || typeof (header as { cwd?: unknown }).cwd !== 'string'
+      || (header as { cwd: string }).cwd === ''
+      || !Number.isSafeInteger((header as { createdAt?: unknown }).createdAt)
+      || ((header as { origin?: unknown }).origin !== undefined && typeof (header as { origin?: unknown }).origin !== 'string')
+      || ((header as { delegationDepth?: unknown }).delegationDepth !== undefined && !Number.isSafeInteger((header as { delegationDepth?: unknown }).delegationDepth))
+      || ((header as { isSeeded?: unknown }).isSeeded !== undefined && typeof (header as { isSeeded?: unknown }).isSeeded !== 'boolean')
+    ) continue
+    const validHeader = header as {
+      id: string
+      cwd: string
+      createdAt: number
+      origin?: string
+      delegationDepth?: number
+      isSeeded?: boolean
+    }
+    if (archived.has(validHeader.id)) continue
+    if (validHeader.origin === 'subagent') continue
+    if ((validHeader.delegationDepth ?? 0) !== 0) continue
+    if (validHeader.isSeeded === true) continue
+    if (storeFor(validHeader.cwd).key !== storeKey) continue
+    out.push({ sessionId: validHeader.id, cwd: validHeader.cwd, createdAt: validHeader.createdAt })
   }
   return out
 }
